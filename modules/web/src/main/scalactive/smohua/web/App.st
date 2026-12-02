@@ -67,6 +67,7 @@ def showHeader = Store.me.mapC(_.isDefined && !FormLook.embedded)
         <div v-if="s.menu" class="menu" @click="s.menu := false">
           <RouterLink to="/settings">個人設定・連携・APIキー</RouterLink>
           <RouterLink v-if="Store.isAdmin" to="/admin">管理</RouterLink>
+          <AccountSwitcher />
           <a href="#" @click.prevent="logout()">ログアウト</a>
         </div>
       </div>

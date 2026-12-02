@@ -76,7 +76,7 @@ object Guards {
       ("script-src 'self'" :: inline ++ rum.toList).mkString(" "),
       "style-src 'self' 'unsafe-inline'",
       ("img-src 'self' data: blob: https:" :: idpOrigin.toList).mkString(" "),
-      ("connect-src 'self'" :: rum.toList).mkString(" "),
+      ("connect-src 'self'" :: rum.toList ++ sbirds.http.SecurityHeaders.ssoOrigin.toList).mkString(" "),
       "object-src 'none'",
       "base-uri 'self'",
       "form-action 'self'",
