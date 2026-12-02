@@ -107,7 +107,9 @@ object Main extends IOApp.Simple {
             RumRoutes.routes <+>
             new PushRoutes(pushStore, push, sess).routes
         app = rest <+> new McpRoutes(rest, sess, cfg.api.publicUrl).routes
-        all <- Resource.eval(cfg.staticDir.traverse(spa(_, cfg.oidc.map(_.issuer)))).map(_.fold(app)(app <+> _))
+        all <-
+          Resource.eval(cfg.staticDir.traverse(spa(_, cfg.oidc.map(_.issuer), sess.appNames))).map(_.fold(app)(app <+>
+            _))
         httpApp <- HttpTelemetry(
           Guards.recovered(Guards(RateLimits(all, cfg.api.rateLimit, cfg.api.rateLimitSubmit), cfg.api).orNotFound),
           List("/api", "/auth", "/mcp", "/oauth"),
@@ -187,7 +189,7 @@ object Main extends IOApp.Simple {
     ))
 
   /** ビルド済みの画面の配信。存在しないパスは index.html（SPA）。CSP は index.html の中身（インラインのスクリプトのハッシュ）から起動時に作る。 */
-  private def spa(dir: String, idp: Option[String]): IO[HttpRoutes[IO]] =
+  private def spa(dir: String, idp: Option[String], names: Request[IO] => IO[Map[String, String]]): IO[HttpRoutes[IO]] =
     Spa.indexHtml(dir).map { html =>
       val csp = Guards.pageCsp(html, embed = false, RumRoutes.origin, idp)
       val embed = Guards.pageCsp(html, embed = true, RumRoutes.origin, idp)
@@ -195,7 +197,8 @@ object Main extends IOApp.Simple {
         dir,
         Spa.startsWith("api", "auth", "mcp", "oauth"),
         notFound = Errors.respond(ErrorCode.PageNotFound),
-        finish = (req, r) => r.putHeaders("Content-Security-Policy" -> (if Guards.embeddable(req) then embed else csp))
+        finish = (req, r) => r.putHeaders("Content-Security-Policy" -> (if Guards.embeddable(req) then embed else csp)),
+        appNames = names
       )
     }
 }
