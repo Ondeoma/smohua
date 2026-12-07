@@ -15,6 +15,7 @@ import smohua.shared.*
 
 import java.time.Instant
 import java.util.UUID
+import scala.concurrent.duration.FiniteDuration
 
 final case class FormRow(id: UUID,
                          ownerId: UUID,
@@ -283,13 +284,10 @@ final class FormStore(xa: Transactor[IO]) extends TxStore(xa) {
 
   def latestEvent: IO[Long] = tx(sql"select coalesce(max(id), 0) from form_event".query[Long].unique)
 
-  /** last より後の変更（番号, フォーム, 種類）。 */
-  def eventsAfter(last: Long): IO[List[(Long, UUID, String)]] =
-    tx(sql"select id, form_id, kind from form_event where id > $last order by id limit 1000".query[(
-      Long,
-      UUID,
-      String
-    )].to[List])
+  /** last より後の変更と、番号が gaps のもの（読み位置 GapCursor のすき間. 後からコミットされた行）（番号, フォーム, 種類）。 */
+  def eventsAfter(last: Long, gaps: List[Long] = Nil): IO[List[(Long, UUID, String)]] =
+    tx(sql"""select id, form_id, kind from form_event where id > $last or id = any(${gaps.toArray})
+             order by id limit 1000""".query[(Long, UUID, String)].to[List])
 
   /** そのフォームの変更を受け取る人（持ち主と編集できる人）。 */
   def watchers(formId: UUID): IO[Set[UUID]] = watchersOf(List(formId)).map(_.getOrElse(formId, Set.empty))
@@ -343,12 +341,14 @@ final class FormStore(xa: Transactor[IO]) extends TxStore(xa) {
     sql"update notification set read_at = now() where user_id = $userId and form_id = $formId and read_at is null".update.run.void
   )
 
-  /** since より後に通知を受けた人（画面への知らせ）。 */
-  def notifiedSince(since: Instant): IO[List[(UUID, Instant)]] =
-    tx(sql"select user_id, max(at) from notification where at > $since group by user_id".query[(
+  /** この window の間に作られた通知（通知の番号, ユーザー）。時刻は DB の時計で比べる（ノードの時計のずれに左右されない）。 */
+  def notifiedWithin(window: FiniteDuration): IO[List[(UUID, UUID)]] = {
+    val ms = window.toMillis
+    tx(sql"select id, user_id from notification where at > now() - make_interval(secs => $ms / 1000.0)".query[(
       UUID,
-      Instant
+      UUID
     )].to[List])
+  }
 
   def purgeNotifications(days: Int): IO[Int] =
     tx(sql"delete from notification where at < now() - make_interval(days => $days)".update.run)

@@ -1,0 +1,39 @@
+name: smohua-ha  # 開発用の docker-compose.dev.yml（プロジェクト名 smohua）とぶつからないように
+# 複数台の構成の試験環境（1 台の Docker の上で再現する）: PostgreSQL（1 台）+ smohua（3 台）+ HAProxy
+# 使い方: scripts/ha-up.sh（起動）・scripts/ha-test.sh（ノードを止めながらフォームの作成・回答・読み出し）. 入口: http://localhost:8188
+# IdP なしで試せるよう DEV_LOGIN=true にしている（本番では OIDC_* を設定し、DEV_LOGIN は付けない）.
+# DB の冗長化（Patroni）は skea・stui の docker-compose.ha.yml で試している. 本番では DB も冗長にする.
+x-app: &app
+  build: { context: ., dockerfile: deploy/docker/app.Dockerfile }
+  image: smohua-app:dev
+  environment: &appenv
+    DATABASE_URL: jdbc:postgresql://db:5432/smohua
+    DATABASE_USER: smohua
+    DATABASE_PASSWORD: smohua
+    PUBLIC_URL: http://localhost:8188
+    DEV_LOGIN: "true"
+    BIND_HOST: 0.0.0.0
+    TRUSTED_PROXIES: 172.16.0.0/12
+    APP_SECRET: ha-test-app-secret-0123456789
+    ADMIN_GROUPS: smohua-admins
+  depends_on: { db: { condition: service_healthy } }
+  restart: unless-stopped
+services:
+  db:
+    image: groonga/pgroonga:4.1.0-alpine-17-slim   # 開発環境と同じイメージ
+    environment: { POSTGRES_USER: smohua, POSTGRES_PASSWORD: smohua, POSTGRES_DB: smohua }
+    healthcheck: { test: ["CMD", "pg_isready", "-U", "smohua"], interval: 2s, retries: 30 }
+  app1:
+    <<: *app
+    environment: { <<: *appenv, NODE_ID: app1 }
+  app2:
+    <<: *app
+    environment: { <<: *appenv, NODE_ID: app2 }
+  app3:
+    <<: *app
+    environment: { <<: *appenv, NODE_ID: app3 }
+  haproxy:
+    image: haproxy:3.0-alpine
+    volumes: ["./deploy/docker/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro"]
+    ports: ["127.0.0.1:8188:8080"]
+    depends_on: [app1, app2, app3]

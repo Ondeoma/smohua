@@ -10,6 +10,7 @@ import smohua.core.*
 import smohua.shared.*
 
 import java.util.UUID
+import scala.concurrent.duration.*
 
 /** DB を使うテストの共通部分。TEST_DATABASE_URL がなければ飛ばす（例: jdbc:postgresql://localhost:54398/smohua_test）。 */
 trait DbSuite extends CatsEffectSuite {
@@ -201,10 +202,9 @@ class StoreSpec extends DbSuite {
       _ <- forms.submit(f.id, None, Map("name" -> "x".asJson))
       evs <- forms.eventsAfter(last).map(_.filter(_._2 == f.id).map(_._3))
       _ = assertEquals(evs, List("form.created", "form.updated", "response.created"))
-      t0 <- IO.realTimeInstant.map(_.minusSeconds(5))
       n <- forms.notify(a.id, "response", Some(f.id), "回答が届きました", "本文", Paths.responses(f.id))
       _ <- forms.unread(a.id).map(assertEquals(_, 1))
-      _ <- forms.notifiedSince(t0).map(ns => assert(ns.exists(_._1 == a.id)))
+      _ <- forms.notifiedWithin(1.minute).map(ns => assert(ns.contains((n, a.id))))
       l <- forms.notifications(a.id, unreadOnly = true, 10)
       _ = assertEquals(l.items.map(x => (x.id, x.link, x.read)), List((n, s"/forms/${f.id}/responses", false)))
       _ <- forms.markFormRead(a.id, f.id) *> forms.unread(a.id).map(assertEquals(_, 0))
@@ -230,5 +230,46 @@ class StoreSpec extends DbSuite {
       b <- new JobLock(xa, "node-b").acquire(name, 1.minute)
       a2 <- new JobLock(xa, "node-a").acquire(name, 1.minute)
     } yield assertEquals((a, b, a2), (true, false, true))
+  }
+
+  withDb("知らせ: 小さい番号の変更が後からコミットされても、読み位置のすき間から読み直して一度だけ配る") { xa =>
+    val users = new UserStore(xa); val forms = new FormStore(xa)
+    val url = sys.env("TEST_DATABASE_URL")
+    val open = IO.blocking {
+      val c = java.sql.DriverManager.getConnection(
+        url,
+        sys.env.getOrElse("TEST_DATABASE_USER", "smohua"),
+        sys.env.getOrElse("TEST_DATABASE_PASSWORD", "smohua")
+      )
+      c.setAutoCommit(false)
+      c
+    }
+    Resource.make(open)(c => IO.blocking(c.close())).use { late =>
+      for {
+        a <- newUser(users, "持ち主")
+        last <- forms.latestEvent
+        // 別のノードのトランザクション: 番号は先に取るが、コミットは後
+        lateId <- IO.blocking {
+          val st =
+            late.prepareStatement("insert into form_event (form_id, kind) values (?, 'form.updated') returning id")
+          st.setObject(1, UUID.randomUUID())
+          val rs = st.executeQuery()
+          rs.next()
+          rs.getLong(1)
+        }
+        f <- forms.create(a.id, "後からのコミット", "", qs)
+        evs1 <- forms.eventsAfter(last)
+        (c1, fresh1) = GapCursor(last).advance(evs1.map(_._1), 0L)
+        _ = assert(!fresh1.contains(lateId))
+        _ = assert(evs1.exists(_._2 == f.id))
+        _ = assert(c1.pending.contains(lateId), c1.pending)
+        _ <- IO.blocking(late.commit())
+        evs2 <- forms.eventsAfter(c1.last, c1.pending)
+        (c2, fresh2) = c1.advance(evs2.map(_._1), 1L)
+        _ = assert(fresh2.contains(lateId))
+        _ = assert(!fresh2.exists(id => evs1.exists(_._1 == id)))
+        _ = assert(!c2.pending.contains(lateId))
+      } yield ()
+    }
   }
 }
