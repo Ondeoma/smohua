@@ -61,6 +61,20 @@ class StoreSpec extends DbSuite {
     } yield ()
   }
 
+  withDb("ユーザー: IdP の利用者を先に登録すると候補に出て、ログインしたときに同じ利用者になる") { xa =>
+    val users = new UserStore(xa)
+    val sub = s"test:${UUID.randomUUID()}"
+    val name = s"先に登録${UUID.randomUUID().toString.take(8)}"
+    for {
+      _ <- users.preRegister(sub, name, Some("pre@example.com"))
+      _ <- users.preRegister(sub, "別の名前", None) // すでにあれば何もしない
+      found <- users.list(Some(name), includeDisabled = false)
+      _ = assertEquals(found.map(u => (u.name, u.lastLoginAt)), List((name, None)))
+      u <- users.upsert(sub, name, Some("pre@example.com"), None)
+      _ = assertEquals(u.id, found.head.id)
+    } yield ()
+  }
+
   withDb("フォーム: 作成・変更・一覧・編集できる人・削除") { xa =>
     val users = new UserStore(xa); val forms = new FormStore(xa)
     for {

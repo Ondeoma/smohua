@@ -9,7 +9,7 @@ import org.http4s.*
 import org.http4s.ember.client.EmberClientBuilder
 import org.http4s.ember.server.EmberServerBuilder
 import smohua.api.*
-import sbirds.auth.{OidcClient, OidcConfig}
+import sbirds.auth.{IdpDirectory, OidcClient, OidcConfig}
 import smohua.auth.SecretBox
 import smohua.core.ErrorCode
 import sbirds.http.{Errors, Health, Spa}
@@ -93,7 +93,7 @@ object Main extends IOApp.Simple {
             e => sbirds.observe.Log.report(ErrorCode.HealthCheckFailed, e.toString)
           ) <+>
             new AuthRoutes(oidc, users, activity, sess, cfg.api).routes <+>
-            new UserRoutes(users, activity, sess).routes <+>
+            new UserRoutes(users, activity, new IdpDirectory(http, cfg.oidc), sess).routes <+>
             new FormRoutes(forms, svc, sess).routes <+>
             new StreamRoutes(feed, sess).routes <+>
             new OAuthRoutes(

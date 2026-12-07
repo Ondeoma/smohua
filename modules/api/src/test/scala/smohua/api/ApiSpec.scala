@@ -94,7 +94,8 @@ class ApiSpec extends DbSuite {
         val targets = new TargetService(targetStore, forms, hookHttp, hookPolicy, Some(mailer), box, cfg)
         val notifier = new NotifyService(forms, users, targets, stuiClient, Some(mailer), None, cfg)
         val svc = new FormService(forms, notifier, activity, cfg)
-        val rest = new UserRoutes(users, activity, sess).routes <+> new FormRoutes(forms, svc, sess).routes <+>
+        val rest = new UserRoutes(users, activity, sbirds.auth.IdpDirectory.none, sess).routes <+>
+          new FormRoutes(forms, svc, sess).routes <+>
           new StreamRoutes(feed, sess).routes <+> new FormTargetRoutes(svc, targets, activity, sess).routes
         Env(
           (rest <+> new McpRoutes(rest, sess, cfg.publicUrl).routes).orNotFound,
