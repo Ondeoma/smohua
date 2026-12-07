@@ -26,6 +26,8 @@ object Config {
       pub <- required("PUBLIC_URL")
       // 開発用のログインは名前だけでだれにでも（管理者にも）なれるので、手元（localhost）かプレビューで開くときだけ（sbirds.http.Env.devLogin）
       devLogin <- devLogin(pub)
+      // 待ち受けるアドレス（BIND_HOST. 既定 0.0.0.0. 開発用のログインのときは 127.0.0.1）
+      bind <- bindHost(devLogin)
       oidc <- (opt("OIDC_ISSUER"), opt("OIDC_CLIENT_ID"), opt("OIDC_CLIENT_SECRET")) match {
         case (Some(_), Some(_), Some(_)) if devLogin =>
           Left("DEV_LOGIN（開発用のログイン）は OIDC と同時には使えません。本番では DEV_LOGIN を外してください")
@@ -64,6 +66,7 @@ object Config {
       val base = pub.stripSuffix("/")
       AppConfig(
         port = int("HTTP_PORT").getOrElse(8080),
+        bindHost = bind,
         db = DbConfig(dbUrl, dbUser, dbPass, int("DATABASE_POOL_SIZE").getOrElse(10)),
         oidc = oidc,
         api = ApiConfig(

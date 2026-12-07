@@ -87,6 +87,7 @@ STATIC_DIR=dist/static java -cp 'dist/lib/*' smohua.app.Main
 | `DATABASE_URL`・`DATABASE_USER`・`DATABASE_PASSWORD` | PostgreSQL（必須）。Patroni なら `jdbc:postgresql://db1,db2,db3/smohua?targetServerType=primary`。`DATABASE_POOL_SIZE`（既定 10） |
 | `PUBLIC_URL` | 利用者から見た URL（必須。例: `https://smohua.example.com`） |
 | `HTTP_PORT` | 待ち受けるポート（既定 8080） |
+| `BIND_HOST` | 待ち受けるアドレス（既定 `0.0.0.0`。`DEV_LOGIN` のときは既定 `127.0.0.1`） |
 | `STATIC_DIR` | ビルドした画面（`dist/static`）。指定すると画面も配信する |
 | `APP_SECRET` | 16文字以上の秘密の値（必須。連携のトークンの暗号化に使う。**全ノードで同じ値**） |
 | `OIDC_ISSUER`・`OIDC_CLIENT_ID`・`OIDC_CLIENT_SECRET` | OIDC の IdP（sruru）。リダイレクト URI は `${PUBLIC_URL}/auth/callback`。ログアウトでは IdP からもログアウトし、`${PUBLIC_URL}/` に戻る（sruru 以外の IdP では、この戻り先も登録する）。`OIDC_GROUPS_CLAIM`（既定 `groups`） |

@@ -12,6 +12,8 @@ x-app: &app
     DATABASE_PASSWORD: smohua
     PUBLIC_URL: http://localhost:8188
     DEV_LOGIN: "true"
+    # 開発用のログインは既定で 127.0.0.1 でだけ待ち受けるので、ロードバランサーから届くよう明示する
+    BIND_HOST: 0.0.0.0
     BIND_HOST: 0.0.0.0
     TRUSTED_PROXIES: 172.16.0.0/12
     APP_SECRET: ha-test-app-secret-0123456789
