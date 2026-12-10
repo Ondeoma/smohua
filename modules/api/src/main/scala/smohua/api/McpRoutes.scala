@@ -76,7 +76,7 @@ final class McpRoutes(api: HttpRoutes[IO], sessions: SessionAuth, publicUrl: Str
   private val questionsSchema = Json.obj(
     "type" -> "array".asJson,
     "description" ->
-      "質問の配列 [{id（半角英数字。省略すると q1, q2…）, kind: short|long|single|multi|dropdown|scale|date|number, label, help?, required?, options?（single・multi・dropdown）, scaleMin?, scaleMax?}]".asJson,
+      "質問の配列 [{id（半角英数字。省略すると q1, q2…）, kind: short|long|single|multi|dropdown|scale|date|number|email, label, help?, required?, options?（single・multi・dropdown）, scaleMin?, scaleMax?}]".asJson,
     "items" -> Json.obj("type" -> "object".asJson)
   )
 

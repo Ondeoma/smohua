@@ -12,6 +12,12 @@ object FormLook {
   /** iframe で埋め込んだとき（?embed=1）. ヘッダーを出さない. */
   def embedded: Boolean = Router.query.v.contains("embed")
 
+  /**
+   * iframe の中で開かれたか（読み込んだときに1回だけ見る）. 中では回答の画面だけを出し、ログインしていない扱いにする
+   * （同じ登録ドメインの別のサイトの iframe には Cookie が付くので、透明な iframe を重ねて操作させられないように）.
+   */
+  val framed: Boolean = scala.util.Try(dom.window.top != dom.window).getOrElse(true)
+
   /** 色の設定を CSS の変数に置き換えた CSS（設定した色だけ. 文字色から、薄い文字・線の色も作る）. */
   def css(a: FormAppearanceDto): String = {
     def mix(c: String, p: Int) = s"color-mix(in srgb, $c $p%, transparent)"

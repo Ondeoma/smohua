@@ -46,10 +46,6 @@ enum AuthVia {
     scopes: Set[Scope],
     client: Option[String] = None,
     mcp: Boolean = false)
-
-  /** サーバーの中の処理。 */
-  case System(
-    kind: String)
 }
 
 /** 認証済みの利用者。isAdmin はシステム管理者（ADMIN_GROUPS の所属、または画面で管理者にしたユーザー）。 */
@@ -73,7 +69,6 @@ final case class AuthSession(user: User, groups: List[Group], isAdmin: Boolean, 
     case AuthVia.ApiKey(_, _, _, true) => "mcp"
     case AuthVia.ApiKey(_, _, Some(_), _) => "app"
     case _: AuthVia.ApiKey => "api"
-    case AuthVia.System(k) => k
   }
 
   def isSession: Boolean = via == AuthVia.Session

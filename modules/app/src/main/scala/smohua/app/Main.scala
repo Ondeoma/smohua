@@ -112,7 +112,13 @@ object Main extends IOApp.Simple {
           Resource.eval(cfg.staticDir.traverse(spa(_, cfg.oidc.map(_.issuer), sess.appNames))).map(_.fold(app)(app <+>
             _))
         httpApp <- HttpTelemetry(
-          Guards.recovered(Guards(RateLimits(all, cfg.api.rateLimit, cfg.api.rateLimitSubmit), cfg.api).orNotFound),
+          Guards.recovered(Guards(
+            Guards.proxyWarning(
+              RateLimits(all, cfg.api.rateLimit, cfg.api.rateLimitSubmit),
+              cfg.api.rateLimit.trustedProxies.nonEmpty
+            ),
+            cfg.api
+          ).orNotFound),
           List("/api", "/auth", "/mcp", "/oauth"),
           sbirds.http.RateLimit.clientIp(_, cfg.api.rateLimit.trustedProxies)
         )
@@ -144,7 +150,10 @@ object Main extends IOApp.Simple {
         "smohua.forms.open",
         "受付中のフォームの数"
       )(q(sql"select count(*) from form where deleted_at is null and status = 'open'")),
-      Metrics.gauge("smohua.responses.total", "回答の数")(q(sql"select count(*) from form_response")),
+      // 全件の count(*) は回答が増えると重いので、統計の概数（ANALYZE・autovacuum で更新）を使う
+      Metrics.gauge("smohua.responses.total", "回答の数（概数）")(
+        q(sql"select greatest(reltuples, 0)::bigint from pg_class where oid = 'form_response'::regclass")
+      ),
       Metrics.gauge(
         "smohua.responses.last_24h",
         "24時間以内に届いた回答の数"
@@ -184,12 +193,16 @@ object Main extends IOApp.Simple {
   private def spa(dir: String, idp: Option[String], names: Request[IO] => IO[Map[String, String]]): IO[HttpRoutes[IO]] =
     Spa.indexHtml(dir).map { html =>
       val csp = Guards.pageCsp(html, embed = false, RumRoutes.origin, idp)
-      val embed = Guards.pageCsp(html, embed = true, RumRoutes.origin, idp)
+      val fill = Guards.pageCsp(html, embed = false, RumRoutes.origin, idp, fill = true)
+      val embed = Guards.pageCsp(html, embed = true, RumRoutes.origin, idp, fill = true)
       Spa.routes(
         dir,
         Spa.startsWith("api", "auth", "mcp", "oauth"),
         notFound = Errors.respond(ErrorCode.PageNotFound),
-        finish = (req, r) => r.putHeaders("Content-Security-Policy" -> (if Guards.embeddable(req) then embed else csp)),
+        finish = (req, r) =>
+          r.putHeaders("Content-Security-Policy" -> (
+            if Guards.embeddable(req) then embed else if Guards.fillPage(req) then fill else csp
+          )),
         appNames = names
       )
     }

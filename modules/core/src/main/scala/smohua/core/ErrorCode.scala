@@ -51,6 +51,8 @@ enum ErrorCode(val code: String, val status: Int, val message: String) extends s
   case ResponseLoginRequired extends ErrorCode("SMOHUA-3005", 401, "回答するにはログインしてください")
   case AnswerInvalid extends ErrorCode("SMOHUA-3006", 400, "回答の内容が正しくありません")
   case ResponseNotFound extends ErrorCode("SMOHUA-3007", 404, "回答が見つかりません")
+  case FormResponsesFull extends ErrorCode("SMOHUA-3008", 409, "このフォームは回答の数が上限に達しました")
+  case FormBusy extends ErrorCode("SMOHUA-3009", 429, "このフォームにはいま回答が集中しています。しばらく待ってからもう一度送ってください")
   case PushEndpointNotAllowed extends ErrorCode("SMOHUA-4001", 400, "このプッシュのサービスには送れません")
   case PushSubscriptionInvalid extends ErrorCode("SMOHUA-4002", 400, "購読の内容が正しくありません")
   case StuiNotConfigured extends ErrorCode("SMOHUA-4003", 404, "stui との連携は設定されていません")

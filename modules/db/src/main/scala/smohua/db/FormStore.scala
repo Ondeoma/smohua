@@ -207,10 +207,13 @@ final class FormStore(xa: Transactor[IO]) extends TxStore(xa) {
   // ---------------------------------------------------------------- 回答
 
   /**
-   * 回答を保存する。受付中かどうか・1人1回かどうかを、保存と同じトランザクションで確かめる
+   * 回答を保存する。受付中かどうか・1人1回かどうか・回答の数の上限（maxResponses）を、保存と同じトランザクションで確かめる
    * （複数のノードに同時に届いても、1人1回のフォームに2つ入らないよう、フォームと人の組でロックを取る）。
    */
-  def submit(formId: UUID, userId: Option[UUID], answers: Map[String, Json]): IO[Either[AppError, ResponseRow]] = tx {
+  def submit(formId: UUID,
+             userId: Option[UUID],
+             answers: Map[String, Json],
+             maxResponses: Int = Int.MaxValue): IO[Either[AppError, ResponseRow]] = tx {
     findC(formId).flatMap {
       case None => fail(AppError(ErrorCode.FormNotFound))
       case Some(f) if !f.isOpen => fail(AppError(ErrorCode.FormNotAccepting))
@@ -224,9 +227,15 @@ final class FormStore(xa: Transactor[IO]) extends TxStore(xa) {
             Boolean
           ].unique
         else false.pure[ConnectionIO]
-        (lock *> dup).flatMap {
-          case true => fail(AppError(ErrorCode.ResponseAlreadySubmitted))
-          case false =>
+        // 上限までしか読まない（件数の多いフォームでも、数えるのは上限の数まで）
+        val full = if maxResponses == Int.MaxValue then false.pure[ConnectionIO]
+        else
+          sql"select count(*) >= $maxResponses from (select 1 from form_response where form_id = $formId limit $maxResponses) x"
+            .query[Boolean].unique
+        (lock *> (dup, full).tupled).flatMap {
+          case (true, _) => fail(AppError(ErrorCode.ResponseAlreadySubmitted))
+          case (_, true) => fail(AppError(ErrorCode.FormResponsesFull))
+          case _ =>
             val id = UUID.randomUUID()
             sql"""insert into form_response (id, form_id, user_id, answers) values ($id, $formId, $userId, ${answers.asJson})
                   returning id, seq, form_id, user_id, answers, created_at""".query[ResponseRow].unique.flatTap(_ =>
@@ -258,10 +267,11 @@ final class FormStore(xa: Transactor[IO]) extends TxStore(xa) {
       )
       .to[List]
 
-  /** 新しい順。before（seq）より前から limit 件。 */
+  /** 新しい順。before（seq）より前から limit 件。件数（total）は最初のページだけ数える（続きのページでは -1）。 */
   def responses(formId: UUID, before: Option[Long], limit: Int): IO[ResponsePageDto] = tx(
     for {
-      total <- sql"select count(*)::int from form_response where form_id = $formId".query[Int].unique
+      total <- if before.isDefined then (-1).pure[ConnectionIO]
+      else sql"select count(*)::int from form_response where form_id = $formId".query[Int].unique
       rows <- responseRows(formId, before.fold(Fragment.empty)(b => fr"and r.seq < $b"), fr"order by r.seq desc", limit)
     } yield ResponsePageDto(total, rows)
   )
@@ -309,10 +319,43 @@ final class FormStore(xa: Transactor[IO]) extends TxStore(xa) {
   // ---------------------------------------------------------------- 画面内の通知
 
   def notify(userId: UUID, kind: String, formId: Option[UUID], title: String, body: String, link: String): IO[UUID] =
-    tx {
-      val id = UUID.randomUUID()
-      sql"""insert into notification (id, user_id, kind, form_id, title, body, link)
-          values ($id, $userId, $kind, $formId, $title, $body, $link)""".update.run.as(id)
+    notifyMany(List(userId), kind, formId, None, title, body, link).map(_.head)
+
+  /** 何人かへ同じ通知を出す（1回の insert で。responseId は元の回答。回答を削除すると通知も消える）。通知の番号を返す。 */
+  def notifyMany(userIds: List[UUID],
+                 kind: String,
+                 formId: Option[UUID],
+                 responseId: Option[UUID],
+                 title: String,
+                 body: String,
+                 link: String): IO[List[UUID]] =
+    if userIds.isEmpty then IO.pure(Nil)
+    else
+      tx {
+        val rows = userIds.map(_ -> UUID.randomUUID())
+        sql"""insert into notification (id, user_id, kind, form_id, response_id, title, body, link)
+              select n.id, n.uid, $kind, $formId, $responseId, $title, $body, $link
+              from unnest(${rows.map(_._2).toArray}, ${rows.map(_._1).toArray}) as n(id, uid)""".update.run.as(
+          rows.map(_._2)
+        )
+      }
+
+  /**
+   * userIds のうち、window の間にこのフォームについて知らせた人（画面内の通知か、メール・stui の送信待ちがある人）。
+   * 回答が続けて届いたときに、プッシュ・メール・stui を1回にまとめるため。
+   */
+  def notifiedRecently(formId: UUID, kind: String, userIds: List[UUID], window: FiniteDuration): IO[Set[UUID]] =
+    if userIds.isEmpty then IO.pure(Set.empty)
+    else {
+      val ids = userIds.toArray
+      val secs = window.toSeconds.toDouble
+      tx(sql"""select user_id from notification
+               where form_id = $formId and kind = $kind and user_id = any($ids) and at > now() - make_interval(secs => $secs)
+               union
+               select user_id from notify_outbox
+               where form_id = $formId and user_id = any($ids) and response_id is not null
+                 and created_at > now() - make_interval(secs => $secs)"""
+        .query[UUID].to[List]).map(_.toSet)
     }
 
   def notifications(userId: UUID, unreadOnly: Boolean, limit: Int): IO[NotificationListDto] = tx(
@@ -355,26 +398,52 @@ final class FormStore(xa: Transactor[IO]) extends TxStore(xa) {
 
   // ---------------------------------------------------------------- 兄弟のサービスへの通知（送信待ち）
 
-  def enqueue(userId: UUID, provider: String, payload: Json): IO[Unit] = tx(
-    sql"insert into notify_outbox (id, user_id, provider, payload) values (${UUID.randomUUID()}, $userId, $provider, $payload)".update.run.void
-  )
+  def enqueue(userId: UUID, provider: String, payload: Json): IO[Unit] =
+    enqueueMany(List(userId), provider, None, None, payload).void
+
+  /** 何人かへ同じ通知を積む（1回の insert で。formId・responseId は元のフォームと回答。回答を削除すると送信待ちも消える）。 */
+  def enqueueMany(userIds: List[UUID],
+                  provider: String,
+                  formId: Option[UUID],
+                  responseId: Option[UUID],
+                  payload: Json): IO[Int] =
+    if userIds.isEmpty then IO.pure(0)
+    else
+      tx(sql"""insert into notify_outbox (id, user_id, provider, form_id, response_id, payload)
+               select gen_random_uuid(), u, $provider, $formId, $responseId, $payload
+               from unnest(${userIds.toArray}) as u""".update.run)
 
   /**
-   * ユーザーでない宛先（メールアドレス）へのメールを積む。同じアドレスへ1時間に perHour 通を超えるなら積まない（false）
+   * ユーザーでない宛先（メールアドレス）へのメール（回答の控え）を積む。同じアドレスへ1時間に perHour 通、
+   * 同じフォームから1時間に perFormHour 通を超えるなら積まない（false）
    * （匿名のフォームから、知らない人へメールを送り付けるのに使われないように）。
    */
-  def enqueueMail(address: String, payload: Json, perHour: Int): IO[Boolean] = tx(
-    sql"select pg_advisory_xact_lock(hashtext(${"mail:" + address.toLowerCase}))".query[Unit].unique *>
-      sql"""select count(*) from notify_outbox
-            where lower(address) = ${address.toLowerCase} and created_at > now() - interval '1 hour'""".query[
-        Int
-      ].unique.flatMap(n =>
-        if n >= perHour then false.pure[ConnectionIO]
-        else
-          sql"""insert into notify_outbox (id, address, provider, payload)
-                values (${UUID.randomUUID()}, $address, 'mail', $payload)""".update.run.as(true)
-      )
-  )
+  def enqueueMail(address: String,
+                  formId: Option[UUID],
+                  responseId: Option[UUID],
+                  payload: Json,
+                  perHour: Int,
+                  perFormHour: Int = Int.MaxValue): IO[Boolean] = {
+    val addr = address.toLowerCase
+    val perForm = formId.filter(_ => perFormHour < Int.MaxValue).fold(0.pure[ConnectionIO])(f =>
+      sql"""select count(*)::int from notify_outbox
+            where form_id = $f and address is not null and created_at > now() - interval '1 hour'""".query[Int].unique
+    )
+    tx(
+      sql"select pg_advisory_xact_lock(hashtext(${"mail:" + addr}))".query[Unit].unique *>
+        formId.traverse_(f => sql"select pg_advisory_xact_lock(hashtext(${"mail-form:" + f}))".query[Unit].unique) *>
+        (
+          sql"""select count(*)::int from notify_outbox
+                where lower(address) = $addr and created_at > now() - interval '1 hour'""".query[Int].unique,
+          perForm
+        ).tupled.flatMap((n, m) =>
+          if n >= perHour || m >= perFormHour then false.pure[ConnectionIO]
+          else
+            sql"""insert into notify_outbox (id, address, provider, form_id, response_id, payload)
+                  values (${UUID.randomUUID()}, $address, 'mail', $formId, $responseId, $payload)""".update.run.as(true)
+        )
+    )
+  }
 
   /** 送る分を取り出し（SKIP LOCKED で複数ノードの重複を防ぐ）、send の結果を記録する。5回失敗したらあきらめる。 */
   def processOutbox(batch: Int)(send: OutboxRow => IO[OutboxResult]): IO[Int] =
@@ -384,8 +453,9 @@ final class FormStore(xa: Transactor[IO]) extends TxStore(xa) {
         OutboxRow
       ].to[List]
     )(m => send(m).handleError(e => OutboxResult.Retry(String.valueOf(e.getMessage).take(300)))) {
+      // 送り終えたら中身（回答の要約を含む）は持たない
       case (m, OutboxResult.Sent) =>
-        sql"update notify_outbox set sent_at = now(), attempts = attempts + 1 where id = ${m.id}".update.run
+        sql"update notify_outbox set sent_at = now(), attempts = attempts + 1, payload = '{}'::jsonb where id = ${m.id}".update.run
       case (m, OutboxResult.Skip(reason)) =>
         sql"update notify_outbox set skipped = true, last_error = $reason where id = ${m.id}".update.run
       case (m, OutboxResult.Retry(err)) =>

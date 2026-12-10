@@ -93,6 +93,8 @@ class FormsSpec extends munit.FunSuite {
 
   test("CSV: 区切り・引用符・式の無害化") {
     assertEquals(Forms.csvLine(List("a,b", "c\"d", "=1+1", "普通")), "\"a,b\",\"c\"\"d\",'=1+1,普通\r\n")
+    // 数として読める値は式にならないので、そのまま。全角の ＝ で始まる値は無害にする
+    assertEquals(Forms.csvLine(List("-5", "+1.5", "-1+2", "＝1+1")), "-5,+1.5,'-1+2,'＝1+1\r\n")
     assertEquals(Forms.csvHeader(qs).take(4), List("番号", "回答日時", "回答者", "お名前"))
     assertEquals(Forms.digest(qs, Map("name" -> "山田".asJson, "days" -> List("月", "水").asJson)), "お名前: 山田\n参加できる日: 月、水")
   }

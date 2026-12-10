@@ -61,8 +61,11 @@ object Api extends sbirds.web.ApiBase {
   // ---------------------------------------------------------------- 回答する側
 
   def publicForm(id: UUID): Future[PublicFormDto] = get[PublicFormDto](s"/api/public/forms/$id")
-  def submit(id: UUID, answers: Map[String, Json]): Future[SubmittedDto] =
-    post[SubmittedDto](s"/api/public/forms/$id/responses", SubmitReq(answers).asJson)
+  def submit(id: UUID, answers: Map[String, Json], website: String = ""): Future[SubmittedDto] =
+    post[SubmittedDto](
+      s"/api/public/forms/$id/responses",
+      SubmitReq(answers, Option(website).filter(_.nonEmpty)).asJson.dropNullValues
+    )
 
   // ---------------------------------------------------------------- 通知
 

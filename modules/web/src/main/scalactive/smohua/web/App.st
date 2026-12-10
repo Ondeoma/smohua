@@ -25,10 +25,15 @@ val routes: PathPatternRoutes = List(
   ("/admin", _ => AdminView()),
 )
 
+/** iframe の中では回答の画面だけ（FormLook.framed）. */
+val fillOnly: PathPatternRoutes = routes.filter(_._1 == "/f/:id")
+def shownRoutes: PathPatternRoutes = if (FormLook.framed) fillOnly else routes
+
 def mounted(s: State): Unit = {
   Fallback.install(routes)
   Api.clientConfig().foreach(c => Store.config := Some(c))
-  if (dom.window.location.pathname.startsWith("/login")) s.ready := true
+  // iframe の中ではログインしていない扱いにする（自分の情報・通知を読まない）
+  if (FormLook.framed || dom.window.location.pathname.startsWith("/login")) s.ready := true
   else Api.me().onComplete {
     case Success(me) =>
       Store.me := Some(me)
@@ -48,8 +53,8 @@ def userName = Store.me.mapC(_.map(_.name).getOrElse(""))
 def meBrief = Store.me.mapC(_.map(m => Person(m.id.toString, m.name, m.avatarUrl)))
 def unreadLabel = Store.unread.mapC(n => if (n > 99) "99+" else n.toString)
 def hasUnread = Store.unread.mapC(_ > 0)
-/** iframe で埋め込んだ回答の画面（?embed=1）では、ヘッダーを出さない. */
-def showHeader = Store.me.mapC(_.isDefined && !FormLook.embedded)
+/** iframe で埋め込んだ回答の画面（?embed=1・iframe の中）では、ヘッダーを出さない. */
+def showHeader = Store.me.mapC(_.isDefined && !FormLook.embedded && !FormLook.framed)
 </script>
 
 <template>
@@ -73,7 +78,7 @@ def showHeader = Store.me.mapC(_.isDefined && !FormLook.embedded)
       </div>
     </header>
     <main class="content">
-      <RouterComponent v-if="s.ready" :routes="routes" :reloadOnQueryChange="false" />
+      <RouterComponent v-if="s.ready" :routes="shownRoutes" :reloadOnQueryChange="false" />
     </main>
   </div>
   <DialogHost />

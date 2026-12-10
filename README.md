@@ -4,17 +4,18 @@
 
 smohua は、フォームを作って回答を集めるためのツールです（アンケート・申し込み・出欠の確認など）。ログインは OpenID Connect（OIDC）。ライセンス: MIT
 
-- **フォームを作る**: 質問を並べるだけ。種類は、記述（1行・複数行）・1つ選ぶ・複数選ぶ・プルダウン・段階で選ぶ・日付・数。必須、補足の文、並べ替え、複製
+- **フォームを作る**: 質問を並べるだけ。種類は、記述（1行・複数行）・1つ選ぶ・複数選ぶ・プルダウン・段階で選ぶ・日付・数・メールアドレス。必須、補足の文、並べ替え、複製
 - **公開する**: 下書き → 受付中 → 締め切り。回答用の URL（`/f/{ID}`）を渡す。回答できる人は「URL を知っている人（ログイン不要・匿名）」か
   「ログインした人だけ」。ログインした人だけのフォームは「1人1回」にできる。回答した後に見せる文も決められる。受付期間（始まりと終わりの日時）も決められる
 - **埋め込む**: 回答の画面を iframe でほかのサイトに埋め込める（`/f/{ID}?embed=1`。設定の画面で埋め込み用の HTML をコピーできる）。
-  背景・カード・文字・強調の色、送信ボタンの文言、題名・説明・「smohua のフォーム」・「この回答は匿名で送られます」の表示の有無、追加の CSS を決められる
+  背景・カード・文字・強調の色、送信ボタンの文言、題名・説明・「smohua のフォーム」・「回答した人の名前は記録されません」の表示の有無、追加の CSS を決められる
 - **回答を集める**: 回答は質問の id に結び付くので、あとから質問文や選択肢を変えても、前の回答は残る
 - **回答を見る**: 質問ごとの**集計**（選択肢ごとの件数と割合・段階や数の平均・記述の一覧）と、回答の**一覧**。CSV（Excel で開ける UTF-8）のダウンロード。
   新しい回答は、開いている画面にすぐ出る（Server-Sent Events）
 - **通知**: 回答が届いた・受付を始めた・締め切った（受付期間の始まり・終わりを含む）ときに知らせる。フォームごとに選ぶ
   - 持ち主と編集できる人へ: 画面内の通知とプッシュ通知（PWA）、メール（SMTP。**skereru** など）、**stui**（チャット。本人への DM か、決めたチャンネル）
-  - 回答した人へ: 回答の控えをメールで送る（ログインした人はそのアドレス、匿名のフォームは「メールアドレス」の質問の答え）
+  - 回答した人へ: 回答の控えをメールで送る（ログインした人はそのアドレスへ回答の内容を載せて。匿名のフォームは「メールアドレス」の質問の答えへ、回答の内容は載せずに）
+  - 回答が続けて届いたときは、プッシュ・メール・stui の知らせを5分に1回にまとめる（画面内の通知は毎回出る）
   - 通知先へ（持ち主と管理者が設定）: **受信 Webhook**（stui・Slack・Mattermost のチャンネルに投稿）、**Webhook**（署名付きの JSON。ほかのシステムとの連携）、
     決まった**メールアドレス**（問い合わせの窓口など）。試しに送れる
 - **いっしょに使う**: フォームに「編集できる人」を足せる（質問と設定を変えられ、回答を見られる）。
@@ -37,14 +38,13 @@ smohua は、フォームを作って回答を集めるためのツールです�
 | `modules/shared` | バックエンドと画面（Scala.js）で共有する API の型（circe） |
 | `modules/core` | ドメインの純粋なロジック（質問と回答の確認・集計・CSV） |
 | `modules/db` | doobie のストア、Flyway のマイグレーション、ジョブのリース、送信待ちの表の処理 |
-| `modules/auth` | OIDC（Authorization Code + PKCE）、APIキー、暗号化 |
-| `modules/notify` | メール（SMTP） |
-| `modules/observe` | 観測（OpenTelemetry。ログ・トレース・メトリクスを OTLP で skorimako へ） |
-| `modules/push` | プッシュ通知（Web Push。暗号化と VAPID は JDK の機能だけで実装） |
+| `modules/auth` | sbirds-lib の暗号化（`SecretBox`）・API キーの名前付け |
 | `modules/api` | http4s のルート（REST・SSE・MCP・OAuth）と、フォーム・通知のサービス |
 | `modules/app` | 起動・設定（環境変数）・画面の配信 |
 | `modules/web` | 画面（[Scalactive](https://github.com/Ondeoma/scalactive) の `.st` 単一ファイルコンポーネント） |
 | `frontend/` | Vite。Scala.js の出力をビルドする。Service Worker（`public/sw.js`）と PWA の manifest・アイコン |
+
+OIDC のログイン・メール（SMTP）・観測（OpenTelemetry）・プッシュ通知（Web Push）・stui との連携などの共通の部品は sbirds-lib を使う。
 
 技術: Scala 3.9 LTS、Cats Effect 3、http4s 1.0（マイルストーン版）、doobie、Flyway、PostgreSQL 17、Scala.js + Scalactive。
 画面は Scala.js で書き、JS のままなのは Service Worker と Vite の設定だけです。
@@ -69,7 +69,7 @@ scripts/smoke.sh                           # 起動したバックエンドで�
 ```
 
 テストは `modules/core`（質問・回答・集計・CSV の規則）、`modules/db`（ストア。アイコンの反映、1人1回の排他、送信待ち、リース）、
-`modules/api`（REST・MCP・通知をルートを通して。stui とメールは偽物）、`modules/push`（Web Push の暗号化）にあります。
+`modules/api`（REST・MCP・通知をルートを通して。stui とメールは偽物）にあります。
 
 ほかの兄弟と同時に動かせるよう、ポートは :5198（画面）・:8118（API）・:54398（DB）にしています。
 
@@ -101,7 +101,9 @@ STATIC_DIR=dist/static java -cp 'dist/lib/*' smohua.app.Main
 | `SKORIMAKO_RUM_URL`・`SKORIMAKO_RUM_TOKEN` | ブラウザの観測（表示の速さ・JavaScript のエラー） |
 | `VAPID_SUBJECT` | プッシュ通知の連絡先（`mailto:` か `https:`。省略すると `PUBLIC_URL`） |
 | `RATE_LIMIT_AUTH`・`RATE_LIMIT_PUBLIC`・`RATE_LIMIT_SUBMIT` | IP ごとの1分あたりの回数の上限（ログインと OAuth の認可の画面〈`/auth/…`・`/oauth/authorize`〉20・OAuth のトークンの発行・失効〈`/oauth/token`・`/oauth/revoke`〉と回答する側の API〈`/api/public/…`〉120・回答の送信 20。0 なら制限しない。ノードごとに数える） |
-| `TRUSTED_PROXIES` | リバースプロキシの IP か CIDR（カンマ区切り）。ここから来た要求だけ `X-Forwarded-For` を信じて、回数を数える IP とトレースの `client.address` を決める |
+| `RATE_LIMIT_FORM_SUBMIT` | 1つのフォームへの回答の送信の、1分あたりの回数の上限（IP によらず数える。既定 60。0 なら制限しない） |
+| `MAX_RESPONSES_PER_FORM` | 1つのフォームが受け付ける回答の数の上限（既定 100000） |
+| `TRUSTED_PROXIES` | リバースプロキシの IP か CIDR（カンマ区切り）。ここから来た要求だけ `X-Forwarded-For` を信じて、回数を数える IP とトレースの `client.address` を決める。未設定のまま `X-Forwarded-For` の付いた要求が来たら、ログに1度警告を出す |
 | `LOG_FORMAT`（`text`・`json`）・`LOG_LEVEL` | 標準出力のログ |
 | `NODE_ID` | ノードの名前（ログとリースに出る。省略するとホスト名から作る） |
 | `DEV_LOGIN` | `true` で開発用のログイン（名前だけ。OIDC と同時には指定できない）。`PUBLIC_URL` が手元（`localhost`・`127.0.0.1`・`[::1]`・`*.localhost`）か、sweka のプレビュー（`DEPLOY_ENV=preview`）のときだけ使える（それ以外では起動しない） |
@@ -113,9 +115,9 @@ STATIC_DIR=dist/static java -cp 'dist/lib/*' smohua.app.Main
 - **OIDC（sruru）**: 兄弟と同じ OIDC ログイン（認可コード + PKCE。state は DB に置く）。
 - **アイコン（sruru）**: sruru で登録したアイコン（ID トークンの `picture`）を、ログインのたびに写す。sruru でアイコンを外したら、次のログインで smohua でも外れる。
   smohua の画面からはアイコンを変えない（兄弟で「自分で登録したアイコン」を持つものは、それがない間だけ IdP のものを使う。smohua は常に IdP のものを使う）。
-- **skorimako（ログ・トレース・メトリクス）**: stui と同じ `modules/observe`。HTTP・SQL・外への呼び出しのスパンに加えて、業務のスパン
+- **skorimako（ログ・トレース・メトリクス）**: sbirds-lib の `sbirds.observe`。HTTP・SQL・外への呼び出しのスパンに加えて、業務のスパン
   （`form.create`・`form.submit`・`form.summary`・`notify.fanout`・`mail.send`・`stui.notify`・`push.send`）と、メトリクス
-  （`smohua.forms.created`・`smohua.forms.status_changed`・`smohua.responses.submitted`・`smohua.notifications.sent`・`smohua.push.sent`・`smohua.logins`・`smohua.sse.connections`、
+  （`smohua.forms.created`・`smohua.forms.status_changed`・`smohua.responses.submitted`・`smohua.responses.rejected`・`smohua.receipts`・`smohua.notifications.sent`・`smohua.push.sent`・`smohua.logins`・`smohua.sse.connections`、
   DB から読むゲージ `smohua.users.total`・`smohua.users.active_24h`・`smohua.sessions.active`・`smohua.forms.total`・`smohua.forms.open`・`smohua.responses.total`・
   `smohua.responses.last_24h`・`smohua.notify.outbox`・`smohua.notify.deliveries`）を送る。ログにはトレースの ID と操作したユーザーが付く。
 - **skereru（メール）**: 兄弟と同じく SMTP でメールを送る（skereru は通知用の API を持たないメールサーバーなので、送り先を skereru にする）。
@@ -142,7 +144,7 @@ STATIC_DIR=dist/static java -cp 'dist/lib/*' smohua.app.Main
 - ヘルスチェックは `GET /healthz`（DB のプライマリに書けなければ 503）。
 - DB は Patroni などで冗長化し、`DATABASE_URL` に全ノードと `targetServerType=primary` を指定します（フェイルオーバーの後は自動でつなぎ直す）。
 - SSE は長くつながるので、ロードバランサーのタイムアウトは60秒以上にします（20秒ごとに空の行を送る）。ノードが止まると、ブラウザが自動で別のノードにつなぎ直し、画面は読み直して追いつきます。
-- 試験用の3ノード構成（stui の `docker-compose.ha.yml` に当たるもの）は、まだ用意していません。
+- 試験用の3ノード構成は `docker-compose.ha.yml`（`scripts/ha-up.sh` で起動し、`scripts/ha-test.sh` でノードを止めながら確かめる）。
 
 ## API・MCP
 
@@ -169,8 +171,14 @@ claude mcp add --transport http smohua https://smohua.example.com/mcp --header "
 ## 安全のための決まり
 
 - 回答を見られるのは、フォームの持ち主・編集できる人・システム管理者だけです（ほかの人には、フォームがあることも見せません）。
-- 「URL を知っている人」のフォームは匿名です（ログインしている人が答えても、だれの回答かは記録しません）。
-- 状態を変える要求は、別のサイト（Origin が違う）からなら断ります。本文は 2MB まで。CSV は、表計算ソフトで式として動く値（`=` などで始まる）を無害にします。
-- 画面には CSP を付けます。ほかのサイトへの埋め込み（`frame-ancestors`）を許すのは、回答の画面（`/f/…`）だけです。
+- 「URL を知っている人」のフォームでは、回答した人の名前を記録しません（ログインしている人が答えても）。ただし、送信の要求のトレース（IP・時刻）は観測（skorimako）に送られます。
+- 「URL を知っている人」のフォームの回答の控えは、宛先（回答の中のメールアドレス）を確かめられないため、回答の内容を載せません。控えは同じアドレスへ1時間に5通、1つのフォームから1時間に100通までです。
+- 回答の削除は、その回答の写し（画面内の通知・メールと stui の送信待ち・通知先への送信待ち）も一緒に消します。送り終えた送信待ちは、中身を残しません。
+- 状態を変える要求は、別のサイト（Origin が違う）からなら断ります。本文は 2MB まで（1件の回答は 200,000 文字まで）。CSV は、表計算ソフトで式として動く値（`=` などで始まる）を無害にします。
+- 画面には CSP を付けます。ほかのサイトへの埋め込み（`frame-ancestors`）を許すのは、埋め込み用の回答の画面（`/f/{ID}?embed=1`）だけです。
+  iframe の中では、回答の画面だけを出し、ログインしていない扱いにします（ほかの画面を iframe の中で操作させないように）。回答の画面では、画像は自分のサイトと `data:` だけを読みます。
 - フォームの追加の CSS では、外のサイトを読み込む書き方（`@import`・`http(s):` や `//` の参照）を受け付けません（回答する人の IP アドレスが外に漏れないように）。
 - ログイン・回答する側の API・回答の送信には、IP ごとの回数の制限があります（`RATE_LIMIT_*`。ノードごとに数えるので、複数ノードでは前段のロードバランサーでも流量を制限してください）。
+  回答の送信は、フォームごとにも数えます（`RATE_LIMIT_FORM_SUBMIT`・`MAX_RESPONSES_PER_FORM`）。回答の画面には、機械的な投稿を見分ける見えない入力欄があります。
+- 参照専用（read）の API キーには、通知先の署名の鍵と受信 Webhook の URL（鍵を兼ねる）を返しません。通知先の「試す」は1人あたり1分に5回までで、監査ログに残ります。
+- ユーザーを無効にすると、その人が持ち主の受付中のフォームを締め切ります（管理者は開き直せます）。

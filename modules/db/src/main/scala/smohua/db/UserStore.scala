@@ -79,13 +79,22 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
       .map((id, n, e, a, ad, d, l, g) => UserDto(id, n, e, a, ad, d, l, g)).to[List]
   }
 
+  /**
+   * 管理者の権限・無効を変える。無効にしたら、セッションを消し、その人が持ち主の受付中のフォームを締め切る
+   * （持ち主のいないフォームに回答が集まり続け、通知先へも送られ続けないように。管理者は開き直せる）。
+   */
   def update(id: UUID, isAdmin: Option[Boolean], disabled: Option[Boolean]): IO[Boolean] = tx {
     val sets = List(isAdmin.map(v => fr"is_admin = $v"), disabled.map(v => fr"disabled = $v")).flatten
     if sets.isEmpty then findC(id).map(_.isDefined)
     else
       for {
         n <- (fr"update app_user" ++ Sql.set(sets) ++ fr"where id = $id").update.run
-        _ <- if disabled.contains(true) then sql"delete from session where user_id = $id".update.run
+        _ <- if disabled.contains(true) then
+          sql"delete from session where user_id = $id".update.run *>
+            sql"""with closed as (
+                    update form set status = 'closed', updated_at = now()
+                    where owner_id = $id and status = 'open' and deleted_at is null returning id)
+                  insert into form_event (form_id, kind) select id, 'form.updated' from closed""".update.run
         else 0.pure[ConnectionIO]
       } yield n > 0
   }

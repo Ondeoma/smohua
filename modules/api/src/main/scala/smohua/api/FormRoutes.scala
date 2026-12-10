@@ -11,8 +11,6 @@ import smohua.core.*
 import smohua.db.*
 import smohua.shared.*
 
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 import java.util.UUID
 
 /** フォーム・回答・集計・CSV、回答する側の API、画面内の通知。 */
@@ -128,23 +126,10 @@ final class FormRoutes(forms: FormStore, svc: FormService, val sessions: Session
   private def withForm(req: Request[IO], id: UUID)(f: (AuthSession, FormRow) => IO[Response[IO]]): IO[Response[IO]] =
     authed(req)(s => respond(svc.access(s, id))(row => f(s, row)))
 
-  private val CsvPage = 1000
-
+  /** 回答の CSV（作るのは FormService.csv）. */
   private def csv(s: AuthSession, f: FormRow): IO[Response[IO]] = {
-    val zone = scala.util.Try(ZoneId.of(s.user.timezone)).getOrElse(ZoneId.of("Asia/Tokyo"))
-    val fmt = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").withZone(zone)
-    val qs = f.questions
-    // 古い順に、1000件ずつ読みながら流す（Excel で開けるよう BOM を付ける）
-    def page(after: Option[Long]): fs2.Stream[IO, String] =
-      fs2.Stream.eval(forms.responsesAfter(f.id, after, CsvPage)).flatMap { rs =>
-        val lines = rs.map(r =>
-          Forms.csvLine(List(r.seq.toString, fmt.format(r.createdAt), r.respondent.fold("")(_.name)) ++
-            qs.map(Answers.of(r.answers, _)))
-        )
-        fs2.Stream.emits(lines) ++ (if rs.size < CsvPage then fs2.Stream.empty else page(rs.lastOption.map(_.seq)))
-      }
-    val body = (fs2.Stream.emit("﻿" + Forms.csvLine(Forms.csvHeader(qs))) ++ page(None)).through(fs2.text.utf8.encode)
-    val name = java.net.URLEncoder.encode(f.title.take(60) + ".csv", "UTF-8").replace("+", "%20")
+    val (file, body) = svc.csv(s, f)
+    val name = java.net.URLEncoder.encode(file, "UTF-8").replace("+", "%20")
     IO.pure(Response[IO](Status.Ok).withEntity(body).putHeaders(
       `Content-Type`(MediaType.text.csv, Charset.`UTF-8`),
       "Content-Disposition" -> s"attachment; filename=\"responses.csv\"; filename*=UTF-8''$name",

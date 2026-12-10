@@ -20,13 +20,17 @@ class GuardsSpec extends CatsEffectSuite {
 
   private def header(r: Response[IO], k: String): Option[String] = r.headers.get(CIString(k)).map(_.head.value)
 
-  test("ヘッダー: ふつうの画面は iframe を禁じ、回答の画面（/f/…）だけ埋め込める") {
+  test("ヘッダー: ふつうの画面は iframe を禁じ、埋め込み用の回答の画面（/f/…?embed=1）だけ埋め込める") {
     val app = Guards(ok, cfg).orNotFound
     for {
       top <- app.run(Request[IO](Method.GET, uri"/forms/1"))
       fill <- app.run(Request[IO](Method.GET, uri"/f/abc?embed=1"))
+      plain <- app.run(Request[IO](Method.GET, uri"/f/abc"))
       api <- app.run(Request[IO](Method.GET, uri"/api/public/forms/abc"))
     } yield {
+      // ?embed=1 の付かない回答の画面は埋め込ませない（SPA の中で別の画面へ移れるため）
+      assertEquals(header(plain, "X-Frame-Options"), Some("DENY"))
+      assert(header(plain, "Content-Security-Policy").exists(_.contains("frame-ancestors 'none'")))
       assertEquals(header(top, "X-Frame-Options"), Some("DENY"))
       assert(header(top, "Content-Security-Policy").exists(_.contains("frame-ancestors 'none'")))
       assertEquals(header(fill, "X-Frame-Options"), None)
@@ -108,8 +112,12 @@ class GuardsSpec extends CatsEffectSuite {
     // ヘッダーのロゴは IdP のオリジンから（http の開発環境でも出す）
     val dev = Guards.pageCsp(html, embed = false, None, Some("http://localhost:8080/realms/x"))
     assert(dev.contains("img-src 'self' data: blob: https: http://localhost:8080;"), dev)
-    assert(Guards.embeddable(Request[IO](Method.GET, uri"/f/abc")) &&
-      !Guards.embeddable(Request[IO](Method.GET, uri"/forms/abc")))
+    assert(Guards.embeddable(Request[IO](Method.GET, uri"/f/abc?embed=1")) &&
+      !Guards.embeddable(Request[IO](Method.GET, uri"/f/abc")) &&
+      !Guards.embeddable(Request[IO](Method.GET, uri"/forms/abc?embed=1")))
+    // 回答の画面は、外の画像を読ませない（見た目の CSS から回答する人の IP を外へ出させない）
+    val fill = Guards.pageCsp(html, embed = false, None, fill = true)
+    assert(fill.contains("img-src 'self' data: blob:;") && fill.contains("frame-ancestors 'none'"), fill)
   }
 
   test("開発用のオリジン（localhost の開発サーバー）は DEV_LOGIN のときだけ自分のサイトとして扱う") {

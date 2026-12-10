@@ -383,7 +383,16 @@ class ApiSpec extends DbSuite {
         None
       )
       g <- e.forms.find(f.id).map(_.get)
-      _ <- e.notifier.responseArrived(g, r, None)
+      // 続けて届いた回答は、5分の間は stui・メールで知らせない
+      r2 <- e.forms.submit(f.id, None, Map("name" -> "鈴木".asJson)).map(_.toOption.get)
+      _ <- e.notifier.responseArrived(g, r2, None)
+      quiet <- Ref.of[IO, Int](0)
+      _ <- e.forms.processOutbox(100)(_ => quiet.update(_ + 1).as(OutboxResult.Sent))
+      _ <- quiet.get.map(assertEquals(_, 0))
+      // 前の回答を消すと、その写し（送信待ち）も消えるので、次の回答はまた知らせる
+      _ <- List(r, r2).traverse_(x => e.forms.deleteResponse(f.id, x.id))
+      r3 <- e.forms.submit(f.id, None, Map("name" -> "佐藤".asJson)).map(_.toOption.get)
+      _ <- e.notifier.responseArrived(g, r3, None)
       n <- Ref.of[IO, List[Json]](Nil)
       _ <- e.forms.processOutbox(100)(row => n.update(_ :+ row.payload).as(OutboxResult.Sent))
       _ <- n.get.map(ps => assertEquals(ps.map(_.hcursor.get[String]("channel")), List(Right("受付"))))
@@ -729,6 +738,15 @@ class ApiSpec extends DbSuite {
       )
         .map(r => assertEquals(r._1, Status.Created))
       _ <- call(e, Method.GET, base, Some(ko)).map(r => assertEquals(r._2.asArray.map(_.size), Some(3)))
+      // 参照専用のキーには、署名の鍵と URL の全体を返さない
+      kr <- key(e, owner, List("read"))
+      ro <- call(e, Method.GET, base, Some(kr))
+      _ = assertEquals(ro._1, Status.Ok)
+      _ = assert(ro._2.asArray.get.forall(_.hcursor.get[String]("secret").isLeft), ro._2.toString)
+      _ = assert(
+        !ro._2.noSpaces.contains("/hooks/abc") && ro._2.noSpaces.contains("https://hooks.example.com/…"),
+        ro._2.toString
+      )
       // 試しの通知はその場で送る
       _ <- call(e, Method.POST, s"$base/${id(chat._2)}/test", Some(ko)).map(r => assertEquals(r._1, Status.NoContent))
       _ <- e.hooks.get.map(hs => assert(hs.exists(_.body.contains("試し")), hs.toString))
@@ -746,6 +764,18 @@ class ApiSpec extends DbSuite {
           Json.obj("name" -> "[田中](https://evil.example)".asJson, "mail" -> tanaka.asJson)))
       )
       _ = assertEquals(sub._1, Status.Created)
+      // 見えない入力欄（website）に値がある送信は、受け付けたように見せて保存しない
+      bot <- call(
+        e,
+        Method.POST,
+        s"/api/public/forms/$fid/responses",
+        None,
+        Some(Json.obj("answers" -> Json.obj("name" -> "bot".asJson), "website" -> "https://spam.example".asJson))
+      )
+      _ = assertEquals(bot._1, Status.Created)
+      _ <- e.forms.responses(UUID.fromString(fid), None, 10).map(p =>
+        assert(!p.responses.exists(_.answers.get("name").contains("bot".asJson)))
+      )
       _ <- call(e, Method.PATCH, s"/api/forms/$fid", Some(ko), Some(Json.obj("status" -> "closed".asJson)))
       // 送信待ちを直接回す（裏のワーカーの間隔を待たない）。受付の開始・締め切りは状態を変えた後に裏で積むので、届くまで繰り返す
       _ <- (IO.sleep(200.millis) *> e.targets.deliverDue *> e.notifier.sendDue *> (e.hooks.get, e.mails.get).tupled)
@@ -770,12 +800,17 @@ class ApiSpec extends DbSuite {
       _ = assertEquals(chats.head.get[String]("username"), Right("smohua"))
       mails <- e.mails.get
       _ = assertEquals(mails.map(_.to).toSet, Set("desk@example.com", tanaka))
-      _ = assert(mails.exists(m =>
-        m.to == tanaka && m.subject.contains("回答の控え") && m.body.contains(tanaka)
-      ))
+      // 匿名の回答の控えは宛先を確かめられないので、回答した人が書いた文を載せない
+      _ = assert(
+        mails.exists(m =>
+          m.to == tanaka && m.subject.contains("回答の控え") && m.body.contains("載せていません") &&
+            !m.body.contains("田中") && !m.body.contains("evil.example")
+        ),
+        mails.toString
+      )
       // 同じアドレスへの控えは1時間に決まった数まで
       limited = s"limit-${UUID.randomUUID()}@example.com" // 前の実行の行が残っていても数が狂わないように
-      ok <- (1 to 6).toList.traverse(_ => e.forms.enqueueMail(limited, Json.obj(), 5))
+      ok <- (1 to 6).toList.traverse(_ => e.forms.enqueueMail(limited, None, None, Json.obj(), 5))
       _ = assertEquals(ok.count(identity), 5)
       _ <- drain(e)
     } yield ()

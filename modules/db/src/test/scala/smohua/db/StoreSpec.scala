@@ -236,6 +236,53 @@ class StoreSpec extends DbSuite {
     } yield ()
   }
 
+  withDb("回答の削除: 通知・送信待ちの写しも消える。回答の数の上限。無効にした人のフォームは締め切る") { xa =>
+    val users = new UserStore(xa); val forms = new FormStore(xa); val targets = new TargetStore(xa)
+    def count(table: String, rid: UUID): IO[Int] = {
+      import doobie.implicits.*
+      import doobie.postgres.implicits.*
+      (fr"select count(*)::int from" ++ doobie.Fragment.const(table) ++ fr"where response_id = $rid").query[Int].unique
+        .transact(xa)
+    }
+    for {
+      a <- newUser(users, "持ち主")
+      f <- forms.create(a.id, "写し", "", qs)
+      _ <- forms.update(f.id, None, None, Some(FormStatus.Open), None, None, None, None, None, None)
+      r <- forms.submit(f.id, None, Map("name" -> "山田".asJson)).map(_.toOption.get)
+      _ <- forms.notifyMany(List(a.id), "response", Some(f.id), Some(r.id), "回答", "山田", "/")
+      _ <- forms.enqueueMany(List(a.id), "mail", Some(f.id), Some(r.id), Json.obj("body" -> "山田".asJson))
+      _ <- forms.enqueueMail("x@example.com", Some(f.id), Some(r.id), Json.obj(), 5)
+      _ <- targets.insert(FormTargetRow(
+        UUID.randomUUID(),
+        f.id,
+        "t",
+        TargetKind.Webhook,
+        Some("https://x.example"),
+        None,
+        None,
+        List(FormEvent.ResponseCreated),
+        true,
+        None,
+        java.time.Instant.now()
+      ))
+      _ <- targets.enqueueEvent(f.id, FormEvent.ResponseCreated, Json.obj(), Some(r.id)).map(assertEquals(_, 1))
+      before <- List("notification", "notify_outbox", "form_delivery").traverse(count(_, r.id))
+      _ = assertEquals(before, List(1, 2, 1))
+      // 続けて届いたときにまとめるための確かめ
+      _ <- forms.notifiedRecently(f.id, "response", List(a.id), 5.minutes).map(assertEquals(_, Set(a.id)))
+      _ <- forms.deleteResponse(f.id, r.id).map(assert(_))
+      after <- List("notification", "notify_outbox", "form_delivery").traverse(count(_, r.id))
+      _ = assertEquals(after, List(0, 0, 0))
+      // 回答の数の上限
+      _ <- forms.submit(f.id, None, Map("name" -> "1".asJson), maxResponses = 1).map(r => assert(r.isRight))
+      full <- forms.submit(f.id, None, Map("name" -> "2".asJson), maxResponses = 1)
+      _ = assertEquals(full.left.toOption.map(_.code), Some(ErrorCode.FormResponsesFull))
+      // 無効にすると、その人の受付中のフォームを締め切る
+      _ <- users.update(a.id, None, Some(true)).map(assert(_))
+      _ <- forms.find(f.id).map(g => assertEquals(g.map(_.status), Some(FormStatus.Closed)))
+    } yield ()
+  }
+
   withDb("排他: 同じ名前のリースは1ノードだけが取れる") { xa =>
     import scala.concurrent.duration.*
     val name = s"test-${UUID.randomUUID()}"

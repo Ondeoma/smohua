@@ -12,6 +12,9 @@ object Forms {
   val MaxLabel = 300
   val MaxShort = 500
   val MaxLong = 10000
+
+  /** 1件の回答の大きさの上限（JSON の文字数。本文の共通の上限 2MB は回答には大きすぎるため、別に決める）。 */
+  val MaxAnswerChars = 200000
   private val IdRe = "^[A-Za-z0-9_-]{1,40}$".r
   private val DateRe = "^\\d{4}-\\d{2}-\\d{2}$".r
 
@@ -67,7 +70,12 @@ object Forms {
   def validate(qs: List[QuestionDto], answers: Map[String, Json]): Either[List[String], Map[String, Json]] = {
     val results = qs.map(q => answer(q, answers.get(q.id).filterNot(_.isNull)).map(_.map(q.id -> _)))
     val errors = results.collect { case Left(e) => e }
-    if errors.nonEmpty then Left(errors) else Right(results.collect { case Right(Some(kv)) => kv }.toMap)
+    if errors.nonEmpty then Left(errors)
+    else {
+      val ok = results.collect { case Right(Some(kv)) => kv }.toMap
+      if ok.asJson.noSpaces.length > MaxAnswerChars then Left(List(s"回答が大きすぎます（全体で${MaxAnswerChars}文字までです）"))
+      else Right(ok)
+    }
   }
 
   private def answer(q: QuestionDto, v: Option[Json]): Either[String, Option[Json]] = {
@@ -217,9 +225,14 @@ object Forms {
       case _ => Right(s)
     }
 
-  /** CSV の1セル。表計算ソフトで式として動かないよう、= + - @ で始まる値には ' を付ける。 */
+  private val NumberRe = "^[+-]?(?:\\d+\\.?\\d*|\\.\\d+)(?:[eE][+-]?\\d+)?$".r
+
+  /**
+   * CSV の1セル。表計算ソフトで式として動かないよう、= + - @（全角の ＝ ＋ － ＠ も）で始まる値には ' を付ける。
+   * 数として読める値（-5 など）は式にならないので、そのまま数として出す。
+   */
   def csvCell(s: String): String = {
-    val v = if s.nonEmpty && "=+-@\t\r".contains(s.head) then "'" + s else s
+    val v = if s.nonEmpty && "=+-@\t\r＝＋－＠".contains(s.head) && !NumberRe.matches(s) then "'" + s else s
     if v.exists(c => c == ',' || c == '"' || c == '\n' || c == '\r') then "\"" + v.replace("\"", "\"\"") + "\"" else v
   }
 

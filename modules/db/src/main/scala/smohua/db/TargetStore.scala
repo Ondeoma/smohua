@@ -66,10 +66,10 @@ final class TargetStore(xa: Transactor[IO]) extends TxStore(xa) {
   def delete(formId: UUID, id: UUID): IO[Boolean] =
     tx(sql"delete from form_target where id = $id and form_id = $formId".update.run.map(_ > 0))
 
-  /** イベントを、それを選んだ有効な通知先すべての送信待ちに積む。 */
-  def enqueueEvent(formId: UUID, event: String, payload: Json): IO[Int] = tx(
-    sql"""insert into form_delivery (id, target_id, payload)
-          select gen_random_uuid(), t.id, $payload from form_target t
+  /** イベントを、それを選んだ有効な通知先すべての送信待ちに積む（responseId は元の回答。回答を削除すると送信待ちも消える）。 */
+  def enqueueEvent(formId: UUID, event: String, payload: Json, responseId: Option[UUID] = None): IO[Int] = tx(
+    sql"""insert into form_delivery (id, target_id, payload, response_id)
+          select gen_random_uuid(), t.id, $payload, $responseId from form_target t
           where t.form_id = $formId and t.enabled and $event = any(t.events)""".update.run
   )
 
@@ -85,7 +85,9 @@ final class TargetStore(xa: Transactor[IO]) extends TxStore(xa) {
              order by d.not_before limit $batch for update of d skip locked""").query[FormDeliveryRow].to[List]
     )(d => send(d).handleError(e => (OutboxResult.Retry(e.getClass.getSimpleName), None))) {
       case (d, (OutboxResult.Sent, code)) =>
-        sql"update form_delivery set done_at = now(), attempts = attempts + 1, status_code = $code where id = ${d.id}".update.run <*
+        // 送り終えたら中身（回答の全文）は持たない
+        sql"""update form_delivery set done_at = now(), attempts = attempts + 1, status_code = $code, payload = '{}'::jsonb
+              where id = ${d.id}""".update.run <*
           sql"update form_target set last_error = null where id = ${d.target.id} and last_error is not null".update.run
       case (d, (OutboxResult.Skip(r), code)) =>
         sql"update form_delivery set failed = true, last_error = $r, status_code = $code where id = ${d.id}".update.run <*

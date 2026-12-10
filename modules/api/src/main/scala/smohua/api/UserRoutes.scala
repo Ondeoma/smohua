@@ -18,6 +18,10 @@ import java.util.UUID
 final class UserRoutes(users: UserStore, activity: ActivityStore, idp: IdpDirectory, val sessions: SessionAuth)
   extends RouteSupport {
 
+  /** ユーザーの候補（GET /api/users）は、1人あたり1分にこの数まで（呼ぶたびに IdP を引くため）. */
+  private val UserLookupsPerMinute = 60
+  private val userLookups = new sbirds.http.RateCounter(UserLookupsPerMinute)
+
   val routes: HttpRoutes[IO] = HttpRoutes.of[IO] {
     case req @ GET -> Root / "api" / "me" => getMe(req)
     case req @ GET -> Root / "api" / "me" / "api-keys" => getMeApiKeys(req)
@@ -72,13 +76,18 @@ final class UserRoutes(users: UserStore, activity: ActivityStore, idp: IdpDirect
     )
 
   private def getUsers(req: Request[IO]): IO[Response[IO]] =
-    authed(req) { _ =>
+    authed(req) { s =>
       val q = param(req, "q")
-      // IdP にいて、まだ smohua にログインしたことのない人も候補に出す（先に登録して、ほかの利用者と同じに扱う）
-      idp.preload(q.getOrElse(""))(u => users.preRegister(u.sub, u.name, u.email)) *>
-        users.list(q, includeDisabled = false, intParam(req, "limit", 50, 500)).flatMap(us =>
-          Ok(us.map(u => UserBrief(u.id, u.name, u.avatarUrl)))
-        )
+      // 呼ぶたびに IdP を引くので、1人あたりの回数を数える
+      userLookups.hit(s.user.id.toString).flatMap {
+        case Some(_) => err(ErrorCode.TooManyRequests)
+        case None =>
+          // IdP にいて、まだ smohua にログインしたことのない人も候補に出す（先に登録して、ほかの利用者と同じに扱う）
+          idp.preload(q.getOrElse(""))(u => users.preRegister(u.sub, u.name, u.email)) *>
+            users.list(q, includeDisabled = false, intParam(req, "limit", 50, 500)).flatMap(us =>
+              Ok(us.map(u => UserBrief(u.id, u.name, u.avatarUrl)))
+            )
+      }
     }
 
   private def getAdminUsers(req: Request[IO]): IO[Response[IO]] =

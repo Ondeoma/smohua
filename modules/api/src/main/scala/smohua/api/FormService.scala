@@ -18,6 +18,12 @@ final class FormService(forms: FormStore, notifier: NotifyService, activity: Act
   private val NotFound = AppError(ErrorCode.FormNotFound)
   private val SummaryLimit = 5000
 
+  /** フォームごとの回答の送信の回数（IP を変えても数える. 各ノードのメモリで数え、1台あたりはノードの数で割る）. */
+  private val perForm = sbirds.http.RateLimit.counter(cfg.rateLimit.perNode(cfg.formSubmitPerMinute))
+
+  /** 持ち主か管理者か. */
+  private def isOwner(s: AuthSession, f: FormRow): Boolean = f.ownerId == s.user.id || s.canAdmin
+
   /** 持ち主・編集できる人・管理者だけが見られる（それ以外には存在を見せない）。write は変更（参照専用のキーは不可）。 */
   def access(s: AuthSession, id: UUID, write: Boolean = false): Res[FormRow] =
     forms.find(id).flatMap {
@@ -33,12 +39,12 @@ final class FormService(forms: FormStore, notifier: NotifyService, activity: Act
   /** 持ち主と管理者だけ（通知先。回答の中身をフォームの外へ送る先と、その鍵を扱うため）。 */
   def ownerAccess(s: AuthSession, id: UUID, write: Boolean = false): Res[FormRow] =
     access(s, id, write).map(_.flatMap(f =>
-      Either.cond(f.ownerId == s.user.id || s.canAdmin, f, AppError(ErrorCode.FormTargetOwnerOnly))
+      Either.cond(isOwner(s, f), f, AppError(ErrorCode.FormTargetOwnerOnly))
     ))
 
   /** 持ち主・管理者・編集できる人か。 */
   private def visible(s: AuthSession, f: FormRow): IO[Boolean] =
-    if f.ownerId == s.user.id || s.canAdmin then IO.pure(true) else forms.isEditor(f.id, s.user.id)
+    if isOwner(s, f) then IO.pure(true) else forms.isEditor(f.id, s.user.id)
 
   def dto(s: AuthSession, f: FormRow): IO[FormDto] =
     (forms.editors(f.id), forms.stats(f.id), forms.briefs(List(f.ownerId))).mapN {
@@ -127,13 +133,13 @@ final class FormService(forms: FormStore, notifier: NotifyService, activity: Act
             _ <- Either.cond(r.editorIds.forall(_.size <= 50), (), AppError(ErrorCode.FormTooManyEditors))
             _ <-
               Either.cond(
-                r.editorIds.isEmpty || f.ownerId == s.user.id || s.canAdmin,
+                r.editorIds.isEmpty || isOwner(s, f),
                 (),
                 AppError(ErrorCode.FormEditorsOwnerOnly)
               )
             // チャンネルへの知らせは持ち主の stui の連携で送るので、送り先は持ち主（と管理者）だけが決める
             _ <- Either.cond(
-              r.notice.forall(n => channel(n) == channel(f.notice)) || f.ownerId == s.user.id || s.canAdmin,
+              r.notice.forall(n => channel(n) == channel(f.notice)) || isOwner(s, f),
               (),
               AppError(ErrorCode.FormChannelOwnerOnly)
             )
@@ -180,7 +186,7 @@ final class FormService(forms: FormStore, notifier: NotifyService, activity: Act
   def delete(s: AuthSession, id: UUID): Res[Unit] =
     access(s, id, write = true).flatMap {
       case Left(f) => IO.pure(Left(f))
-      case Right(f) if f.ownerId != s.user.id && !s.canAdmin => IO.pure(Left(AppError(ErrorCode.FormDeleteNotOwner)))
+      case Right(f) if !isOwner(s, f) => IO.pure(Left(AppError(ErrorCode.FormDeleteNotOwner)))
       case Right(f) =>
         forms.delete(id) *> activity.audit(
           Some(s.user.id),
@@ -262,10 +268,21 @@ final class FormService(forms: FormStore, notifier: NotifyService, activity: Act
       case Some(f) =>
         Forms.validate(f.questions, r.answers) match {
           case Left(errs) => IO.pure(Left(AppError(ErrorCode.AnswerInvalid, errs.mkString("\n"))))
+          // 画面には見えない入力欄（website）に値があるのは、機械的な投稿. 受け付けたように見せて保存しない
+          case Right(_) if r.website.exists(_.trim.nonEmpty) =>
+            Metrics.count("smohua.responses.rejected", "reason" -> "honeypot")
+              .as(Right(SubmittedDto(UUID.randomUUID(), f.confirmation)))
           case Right(answers) =>
             // URL を知っている人が答えるフォームは匿名（ログインしていても、だれが答えたかは記録しない）
             val who = s.filter(_ => f.access == FormAccess.Login)
-            forms.submit(id, who.map(_.user.id), answers).flatMap {
+            perForm.traverse(_.hit(id.toString)).map(_.flatten).flatMap {
+              case Some(_) =>
+                Metrics.count(
+                  "smohua.responses.rejected",
+                  "reason" -> "form_rate"
+                ).as(Left(AppError(ErrorCode.FormBusy)))
+              case None => forms.submit(id, who.map(_.user.id), answers, cfg.maxResponses)
+            }.flatMap {
               case Left(e) => IO.pure(Left(e))
               case Right(row) =>
                 Metrics.count(
@@ -292,6 +309,30 @@ final class FormService(forms: FormStore, notifier: NotifyService, activity: Act
       FormSummaryStatsDto(f.id, f.title, f.status, st._1, st._2, Forms.summarize(f.questions, as))
     ))
 
+  private val CsvPage = 1000
+
+  /**
+   * 回答の CSV（ファイル名と本文）. 古い順に、1000件ずつ読みながら流す（Excel で開けるよう BOM を付ける）.
+   * 日時は見る人のタイムゾーンで書く.
+   */
+  def csv(s: AuthSession, f: FormRow): (String, fs2.Stream[IO, Byte]) = {
+    val zone = scala.util.Try(java.time.ZoneId.of(s.user.timezone)).getOrElse(cfg.zone)
+    val fmt = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").withZone(zone)
+    val qs = f.questions
+    def page(after: Option[Long]): fs2.Stream[IO, String] =
+      fs2.Stream.eval(forms.responsesAfter(f.id, after, CsvPage)).flatMap { rs =>
+        val lines = rs.map(r =>
+          Forms.csvLine(List(r.seq.toString, fmt.format(r.createdAt), r.respondent.fold("")(_.name)) ++
+            qs.map(Answers.of(r.answers, _)))
+        )
+        fs2.Stream.emits(lines) ++ (if rs.size < CsvPage then fs2.Stream.empty else page(rs.lastOption.map(_.seq)))
+      }
+    (
+      f.title.take(60) + ".csv",
+      (fs2.Stream.emit("\uFEFF" + Forms.csvLine(Forms.csvHeader(qs))) ++ page(None)).through(fs2.text.utf8.encode)
+    )
+  }
+
   def deleteResponse(s: AuthSession, id: UUID, responseId: UUID): Res[Unit] =
     access(s, id, write = true).flatMap {
       case Left(f) => IO.pure(Left(f))
@@ -314,7 +355,7 @@ final class FormService(forms: FormStore, notifier: NotifyService, activity: Act
     for {
       found <- forms.findMany(wanted)
       edits <- if s.canAdmin then IO.pure(Set.empty[UUID]) else forms.editableAmong(found.map(_.id), s.user.id)
-      seen = found.filter(f => f.ownerId == s.user.id || s.canAdmin || edits.contains(f.id))
+      seen = found.filter(f => isOwner(s, f) || edits.contains(f.id))
       stats <- forms.statsMany(seen.map(_.id))
       byId = seen.map(f => f.id -> f).toMap
     } yield wanted.flatMap(byId.get).map { f =>

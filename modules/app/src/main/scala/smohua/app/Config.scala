@@ -81,7 +81,11 @@ object Config {
           // ログインしなくても使える入口の、IP ごとの1分あたりの回数（0 なら制限しない）
           rateLimit = rate,
           // そのうち、回答の送信の回数
-          rateLimitSubmit = int("RATE_LIMIT_SUBMIT").getOrElse(20)
+          rateLimitSubmit = int("RATE_LIMIT_SUBMIT").getOrElse(20),
+          // 1つのフォームへの回答の送信の、1分あたりの回数（IP によらず数える。0 なら制限しない）
+          formSubmitPerMinute = int("RATE_LIMIT_FORM_SUBMIT").getOrElse(60),
+          // 1つのフォームが受け付ける回答の数の上限
+          maxResponses = int("MAX_RESPONSES_PER_FORM").filter(_ > 0).getOrElse(100000)
         ),
         staticDir = opt("STATIC_DIR"),
         // メールの通知（SMTP）。送り先を skereru にすれば skereru に届く

@@ -28,7 +28,8 @@ final class FormTargetRoutes(svc: FormService,
   }
 
   private def getTargets(req: Request[IO], id: UUID): IO[Response[IO]] =
-    owned(req, id, write = false)((_, f) => targets.list(f).flatMap(Ok(_)))
+    // 鍵と URL の全体は、画面（Cookie のセッション）か write スコープのキーにだけ返す
+    owned(req, id, write = false)((s, f) => targets.list(f, full = s.isSession || s.canWrite).flatMap(Ok(_)))
 
   private def postTargets(req: Request[IO], id: UUID): IO[Response[IO]] =
     owned(req, id, write = true)((s, f) =>
@@ -58,7 +59,18 @@ final class FormTargetRoutes(svc: FormService,
     )
 
   private def postTargetTest(req: Request[IO], id: UUID, tid: UUID): IO[Response[IO]] =
-    owned(req, id, write = true)((s, f) => respond(targets.test(f, tid, s.user.name))(_ => NoContent()))
+    // 外へ送るので、送れたかどうかによらず監査ログに残す
+    owned(req, id, write = true)((s, f) =>
+      targets.test(f, tid, s.user).flatTap(r =>
+        activity.audit(
+          Some(s.user.id),
+          s.viaString,
+          "form.target.test",
+          Some(f.id.toString),
+          Json.obj("target" -> tid.asJson, "ok" -> r.isRight.asJson)
+        )
+      ).flatMap(_.fold(fail, _ => NoContent()))
+    )
 
   private def owned(req: Request[IO], id: UUID, write: Boolean)(
     f: (AuthSession, FormRow) => IO[Response[IO]]): IO[Response[IO]] =

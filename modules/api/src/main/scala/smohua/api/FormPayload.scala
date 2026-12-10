@@ -121,31 +121,47 @@ object FormPayload {
   /** メールの件名と本文. */
   def mail(p: Json, zone: ZoneId, appName: String): (String, String) = {
     val t = text(p, zone)
-    (
-      s"[$appName] ${t.title}",
-      (List(t.title, "") ++ t.lines ++ List("", t.url, "", "-- ", s"$appName（通知はフォームの「設定」で変えられます）")).mkString("\n")
-    )
+    mail(t.title, t.lines, t.url, appName)
   }
 
-  /** 回答の控え（回答した人へのメール）. すべての質問と答えを載せる. */
-  def receipt(f: FormRow, answers: Map[String, Json], appName: String): (String, String) = {
+  /** 通知のメールの件名と本文（見出し・本文の行・開く URL・署名. 持ち主・編集できる人への知らせと、通知先のメールで共通）. */
+  def mail(title: String,
+           lines: List[String],
+           url: String,
+           appName: String,
+           note: Option[String] = None): (String, String) =
+    (
+      s"[$appName] $title",
+      (List(title, "") ++ lines ++ List("", url, "") ++ note.toList.flatMap(n => List(n, "")) ++
+        List("-- ", s"$appName（通知はフォームの「設定」で変えられます）")).mkString("\n")
+    )
+
+  /**
+   * 回答の控え（回答した人へのメール）. withAnswers なら、すべての質問と答えを載せる.
+   * 宛先を確かめられない控え（匿名の回答で、宛先が回答の中の「メールアドレス」の答え）は、回答した人が書いた文を載せない
+   * （他人のアドレスを書けば、好きな文を組織のアドレスから送れてしまうため）. 題名と回答した後に見せる文は、フォームを作った人の文.
+   */
+  def receipt(f: FormRow, answers: Map[String, Json], appName: String, withAnswers: Boolean): (String, String) = {
     val lines =
-      f.questions.flatMap(q => Option(Answers.of(answers, q)).filter(_.nonEmpty).map(a => s"■ ${q.label}\n$a\n"))
+      if withAnswers then
+        List("回答の内容:", "") ++
+          f.questions.flatMap(q => Option(Answers.of(answers, q)).filter(_.nonEmpty).map(a => s"■ ${q.label}\n$a\n"))
+      else List("（このメールには回答の内容を載せていません）", "")
     (
       s"[$appName] 「${f.title}」への回答の控え",
       (List(s"「${f.title}」への回答を受け付けました。", "") ++
-        Option(f.confirmation.trim).filter(_.nonEmpty).toList.flatMap(c => List(c, "")) ++
-        List("回答の内容:", "") ++ lines ++
+        Option(f.confirmation.trim).filter(_.nonEmpty).toList.flatMap(c => List(c, "")) ++ lines ++
         List("-- ", s"$appName から自動で送っています。心当たりがないときは、このメールを破棄してください。")).mkString("\n")
     )
   }
 
   /**
    * Markdown として解釈される記号をエスケープする（リンクや書式を作らせない）. 改行は空白にする.
+   * @ は全角の ＠ にする（@channel・@all・@名前 などのメンションにさせない）.
    * stui の /api/apps/notify では title を stui がエスケープするので、本文だけに使う. 受信 Webhook には title にも使う.
    */
   def plain(s: String): String =
-    s.replaceAll("[\\r\\n]+", " ").replaceAll("([\\\\`*_\\[\\]()<>#!|~])", "\\\\$1")
+    s.replaceAll("[\\r\\n]+", " ").replaceAll("([\\\\`*_\\[\\]()<>#!|~])", "\\\\$1").replace('@', '＠')
 
   /** 回答の要約（Forms.digest と同じ並び. 画面内の通知・stui の DM に使う）. */
   def digest(f: FormRow, r: ResponseRow): String =

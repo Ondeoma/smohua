@@ -111,7 +111,7 @@ def receiptNoAddress(s: State) = computed {
       <section class="panel">
         <h2>回答できる人</h2>
         <label v-for="a in accesses" class="check"><input type="radio" name="access" :value="a._1" v-model="s.access"> {{ a._2 }}</label>
-        <p class="muted small">「URL を知っている人」のフォームは匿名です（ログインしている人が答えても、だれの回答かは記録しません）。</p>
+        <p class="muted small">「URL を知っている人」のフォームでは、回答した人の名前を記録しません（ログインしている人が答えても）。</p>
         <label v-if="isLogin(s)" class="check"><input type="checkbox" v-model="s.once"> 1人1回だけ回答できる</label>
         <label class="field conf"><span>回答した後に見せる文</span><textarea v-model="s.confirmation" maxlength="2000" placeholder="回答を受け付けました。ありがとうございました。"></textarea></label>
       </section>
@@ -138,7 +138,7 @@ def receiptNoAddress(s: State) = computed {
           <label class="check"><input type="checkbox" v-model="s.showTitle"> 題名を出す</label>
           <label class="check"><input type="checkbox" v-model="s.showDesc"> 説明を出す</label>
           <label class="check"><input type="checkbox" v-model="s.showBrand"> 「{{ AppNames.self }} のフォーム」を出す</label>
-          <label class="check"><input type="checkbox" v-model="s.showAnon"> 「この回答は匿名で送られます」を出す</label>
+          <label class="check"><input type="checkbox" v-model="s.showAnon"> 「回答した人の名前は記録されません」を出す</label>
         </div>
         <details class="adv">
           <summary>高度な設定（CSS）</summary>
@@ -170,7 +170,7 @@ def receiptNoAddress(s: State) = computed {
         <label class="check"><input type="checkbox" v-model="s.statusEvents"> 受付を始めたとき・締め切ったときも知らせる（受付期間の始まり・終わりを含む）</label>
         <h3>回答した人への控え</h3>
         <label v-if="hasMail" class="check"><input type="checkbox" v-model="s.receipt"> 回答した人に、回答の控えをメールで送る</label>
-        <p v-if="hasMail" class="muted small">ログインして回答した人はそのメールアドレスへ、匿名のフォームは「メールアドレス」の質問の答えへ送ります（同じアドレスへは1時間に5通まで）。</p>
+        <p v-if="hasMail" class="muted small">ログインして回答した人へは、そのメールアドレスへ回答の内容を載せて送ります。「URL を知っている人」のフォームは「メールアドレス」の質問の答えへ送りますが、宛先を確かめられないため、回答の内容は載せず「受け付けました」と回答した後に見せる文だけを送ります（同じアドレスへは1時間に5通、1つのフォームから1時間に100通まで）。</p>
         <p v-if="receiptNoAddress(s)" class="small warn">このフォームには「メールアドレス」の質問がないため、控えを送る先がありません。</p>
         <p v-if="hasMail.mapC(!_)" class="muted small">このサーバーではメールを送れません。</p>
       </section>

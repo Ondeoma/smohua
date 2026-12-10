@@ -16,8 +16,10 @@ case class Field(q: QuestionDto, text: RV[String], multi: RV[List[String]])
 
 case class Props(formId: UUID)
 
+// website は画面には見えない入力欄（機械的な投稿を見分ける. 人は入れない）
 case class State(form: RV[Option[PublicFormDto]] = RV(None), fields: RV[List[Field]] = RV(Nil),
-                 notFound: RV[Boolean] = RV(false), send: ActionState = useAction(), done: RV[Option[String]] = RV(None))
+                 notFound: RV[Boolean] = RV(false), send: ActionState = useAction(), done: RV[Option[String]] = RV(None),
+                 website: RV[String] = RV(""))
 
 def initState() = State()
 
@@ -38,7 +40,7 @@ def value(f: Field): Option[Json] =
   else Option(f.text.v.trim).filter(_.nonEmpty).map(_.asJson)
 
 def submit(s: State, props: Props): Unit =
-  s.send.run(Api.submit(props.formId, s.fields.v.flatMap(f => value(f).map(f.q.id -> _)).toMap)).foreach { d =>
+  s.send.run(Api.submit(props.formId, s.fields.v.flatMap(f => value(f).map(f.q.id -> _)).toMap, s.website.v)).foreach { d =>
     s.done := Some(d.confirmation); dom.window.scrollTo(0, 0)
   }
 
@@ -49,12 +51,14 @@ def loginUrl(props: Props): String = "/auth/login?returnTo=" + Api.enc(Paths.fil
  * ほかのサイトに埋め込まれているか. 埋め込んだ画面には Cookie が送られず（SameSite）、IdP の画面も iframe には出せないので、
  * ログインは新しいタブで開き、そのタブで回答してもらう.
  */
-def framed: Boolean = FormLook.embedded || scala.util.Try(dom.window.top != dom.window).getOrElse(true)
+def framed: Boolean = FormLook.embedded || FormLook.framed
 def loginTarget: String = if (framed) "_blank" else "_self"
 
 def forms(s: State) = s.form.mapC(_.toList)
 /** 入力欄を出すか（受付中、または下書きのプレビュー）. */
 def canAnswer(f: PublicFormDto): Boolean = (f.phase == FormPhase.Open || f.phase == FormPhase.Draft) && !f.needLogin && !f.answered
+/** 下書きのプレビュー（入力はできるが、送信はできない）. */
+def preview(f: PublicFormDto): Boolean = f.phase == FormPhase.Draft
 /** 受付が終わっているか（締め切り、または受付期間が過ぎた）. */
 def ended(f: PublicFormDto): Boolean = f.phase == FormPhase.Closed || f.phase == FormPhase.After
 def fromText(f: PublicFormDto): String = f.schedule.from.map(Fmt.dateTime).getOrElse("")
@@ -90,7 +94,7 @@ def showForm(s: State) = computed { s.done.v.isEmpty && s.form.v.isDefined }
         <section v-if="showIntro(f)" :class='if (f.appearance.showTitle) "card intro" else "card"'>
           <h1 v-if="f.appearance.showTitle">{{ f.title }}</h1>
           <p v-if="f.appearance.showDescription && f.description.nonEmpty" class="desc">{{ f.description }}</p>
-          <p v-if="f.phase == FormPhase.Draft" class="notice">下書きのプレビューです（公開するまで、ほかの人は回答できません）。</p>
+          <p v-if="preview(f)" class="notice">下書きのプレビューです（公開するまで、ほかの人は回答できません。プレビューでは送信できません）。</p>
           <p v-if="f.phase == FormPhase.Before" class="notice">このフォームは {{ fromText(f) }} から回答を受け付けます。</p>
           <p v-if="ended(f)" class="notice">このフォームは回答を締め切りました。</p>
           <p v-if="f.phase == FormPhase.Open && f.schedule.until.isDefined" class="muted small until">{{ untilText(f) }} まで受け付けます。</p>
@@ -125,10 +129,11 @@ def showForm(s: State) = computed { s.done.v.isEmpty && s.form.v.isDefined }
               <label v-for="n in scale(x.q)"><input type="radio" :name="x.q.id" :value="n" v-model="x.text"><span>{{ n }}</span></label>
             </div>
           </section>
+          <div class="hp" aria-hidden="true"><label>空のままにしてください <input type="text" name="website" v-model="s.website" tabindex="-1" autocomplete="off"></label></div>
           <p v-if="s.send.failed" class="error errs">{{ s.send.errorMessage }}</p>
           <div class="row">
-            <button type="submit" class="primary send" :disabled="s.send.busy">{{ submitLabel(f) }}</button>
-            <span v-if="f.access == FormAccess.Anyone && f.appearance.showAnonymous" class="muted small">この回答は匿名で送られます</span>
+            <button type="submit" class="primary send" :disabled="s.send.busy.v || preview(f)">{{ submitLabel(f) }}</button>
+            <span v-if="f.access == FormAccess.Anyone && f.appearance.showAnonymous" class="muted small">回答した人の名前は記録されません</span>
           </div>
         </form>
       </template>
@@ -156,6 +161,7 @@ def showForm(s: State) = computed { s.done.v.isEmpty && s.form.v.isDefined }
 .scale label { display: flex; flex-direction: column-reverse; align-items: center; gap: .15rem; min-width: 2.4rem; padding: .3rem; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
 .scale label:has(input:checked) { border-color: var(--accent); background: var(--accent-weak); }
 .errs { white-space: pre-wrap; }
+.hp { position: absolute; left: -10000px; width: 1px; height: 1px; overflow: hidden; }
 .send { padding: .5rem 1.6rem; font-size: 1rem; }
 .center { text-align: center; padding: 2rem 1rem; }
 .check-mark { width: 3.4rem; height: 3.4rem; border-radius: 50%; background: var(--ok); color: #fff; font-size: 2rem; line-height: 3.4rem; margin: 0 auto .8rem; }

@@ -5,6 +5,7 @@ import smohua.shared.*
 
 import java.util.UUID
 import scala.concurrent.Future
+import scala.scalajs.js
 import scala.scalajs.concurrent.JSExecutionContext.Implicits.queue
 
 // 集めた回答: 質問ごとの集計と、回答の一覧. 新しい回答が届くと自動で読み直す.
@@ -12,7 +13,7 @@ case class Props(formId: UUID)
 
 case class State(form: RV[Option[FormDto]] = RV(None), stats: RV[Option[FormSummaryStatsDto]] = RV(None), rows: RV[List[ResponseDto]] = RV(Nil),
                  total: RV[Int] = RV(0), view: RV[String] = RV(Prefs.get("responses.view", "summary")), detail: RV[Option[ResponseDto]] = RV(None),
-                 statsKey: RV[String] = RV(""))
+                 statsKey: RV[String] = RV(""), lastLoad: RV[Double] = RV(0.0), queued: RV[Boolean] = RV(false))
 
 def initState() = State()
 
@@ -40,9 +41,21 @@ def load(s: State, props: Props, kind: String = "sync"): Unit = {
   }
 }
 
+/** 回答が続けて届いたときは、読み直し（一覧と集計）をこの間（ミリ秒）に1回にまとめる. */
+val ReloadGap = 3000.0
+
+def reload(s: State, props: Props, kind: String): Unit =
+  if (!kind.startsWith("response.")) load(s, props, kind)
+  else if (!s.queued.v) {
+    val wait = s.lastLoad.v + ReloadGap - js.Date.now()
+    def run(): Unit = { s.queued := false; s.lastLoad := js.Date.now(); load(s, props, kind) }
+    if (wait <= 0) run()
+    else { s.queued := true; js.timers.setTimeout(wait)(run()) }
+  }
+
 def mounted(s: State, props: Props): Unit = {
   load(s, props)
-  watch(Store.changes, false)((_, c) => if (c.formId.forall(_ == props.formId)) load(s, props, c.kind))
+  watch(Store.changes, false)((_, c) => if (c.formId.forall(_ == props.formId)) reload(s, props, c.kind))
 }
 
 def more(s: State, props: Props): Unit =

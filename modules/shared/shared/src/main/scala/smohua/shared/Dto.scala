@@ -371,8 +371,11 @@ final case class PublicFormDto(id: UUID,
                                schedule: FormScheduleDto,
                                appearance: FormAppearanceDto) derives Encoder.AsObject, Decoder
 
-/** 回答. answers は 質問の id → 値（文字・数は文字列、複数選ぶ質問は文字列の配列）. */
-final case class SubmitReq(answers: Map[String, Json]) derives Encoder.AsObject, Decoder
+/**
+ * 回答. answers は 質問の id → 値（文字・数は文字列、複数選ぶ質問は文字列の配列）.
+ * website は画面には見えない入力欄（機械的な投稿を見分ける. 人が送るときは空）.
+ */
+final case class SubmitReq(answers: Map[String, Json], website: Option[String] = None) derives Encoder.AsObject, Decoder
 
 final case class SubmittedDto(id: UUID, confirmation: String) derives Encoder.AsObject, Decoder
 

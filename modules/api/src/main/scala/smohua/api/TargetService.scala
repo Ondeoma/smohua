@@ -12,11 +12,12 @@ import sbirds.net.NetGuard
 import sbirds.observe.{Metrics, Telemetry}
 import sbirds.shared.AppError
 import smohua.auth.SecretBox
-import smohua.core.{ErrorCode, Forms}
+import sbirds.http.RateCounter
+import smohua.core.{ErrorCode, Forms, User}
 import smohua.db.*
 import smohua.shared.*
 
-import java.time.{Instant, ZoneId}
+import java.time.Instant
 import java.util.UUID
 import scala.concurrent.duration.*
 
@@ -38,11 +39,18 @@ final class TargetService(store: TargetStore,
 
   private val AppName = "smohua"
 
-  private val zone: ZoneId = scala.util.Try(ZoneId.of(cfg.timezone)).getOrElse(ZoneId.of("Asia/Tokyo"))
+  /** 「試す」は、1人あたり1分にこの数まで（その場で外へ送るので、繰り返して送り付けられないように）. */
+  private val TestsPerMinute = 5
+  private val tests = new RateCounter(TestsPerMinute)
 
   private def newSecret(): String = box.encrypt(Crypto.randomToken(24))
 
-  def list(f: FormRow): IO[List[FormTargetDto]] = store.targets(f.id).map(_.map(dto))
+  /**
+   * 通知先の一覧. full でなければ（参照専用の API キー）、署名の鍵は返さず、URL はホストまでにする
+   * （受信 Webhook の URL は鍵を兼ねるので、読み取りのキーが漏れても、偽の通知を送れないように）.
+   */
+  def list(f: FormRow, full: Boolean): IO[List[FormTargetDto]] =
+    store.targets(f.id).map(_.map(t => if full then dto(t) else masked(dto(t))))
 
   def create(f: FormRow, r: FormTargetReq): Res[FormTargetDto] =
     store.count(f.id).flatMap { n =>
@@ -80,21 +88,22 @@ final class TargetService(store: TargetStore,
   def delete(f: FormRow, id: UUID): Res[Unit] =
     store.delete(f.id, id).map(ok => Either.cond(ok, (), AppError(ErrorCode.FormTargetNotFound)))
 
-  /** 試しに送る（送信待ちを通さず、その場で送って結果を返す）. */
-  def test(f: FormRow, id: UUID, userName: String): Res[Unit] =
-    store.target(f.id, id).flatMap {
-      case None => IO.pure(Left(AppError(ErrorCode.FormTargetNotFound)))
-      case Some(t) =>
-        send(t, UUID.randomUUID(), FormPayload.test(f, userName, cfg.publicUrl)).map {
+  /** 試しに送る（送信待ちを通さず、その場で送って結果を返す. 1人あたりの回数を数える）. */
+  def test(f: FormRow, id: UUID, user: User): Res[Unit] =
+    (store.target(f.id, id), tests.hit(user.id.toString)).tupled.flatMap {
+      case (None, _) => IO.pure(Left(AppError(ErrorCode.FormTargetNotFound)))
+      case (_, Some(_)) => IO.pure(Left(AppError(ErrorCode.TooManyRequests)))
+      case (Some(t), None) =>
+        send(t, UUID.randomUUID(), FormPayload.test(f, user.name, cfg.publicUrl)).map {
           case (OutboxResult.Sent, _) => Right(())
           case (OutboxResult.Skip(m), _) => Left(AppError(ErrorCode.NotifyTestFailed, Some(m)))
           case (OutboxResult.Retry(m), _) => Left(AppError(ErrorCode.NotifyTestFailed, Some(m)))
         }
     }
 
-  /** イベントを、それを選んだ通知先の送信待ちに積む. */
-  def enqueue(f: FormRow, payload: Json): IO[Unit] =
-    store.enqueueEvent(f.id, FormPayload.event(payload), payload).void
+  /** イベントを、それを選んだ通知先の送信待ちに積む（responseId は元の回答）. */
+  def enqueue(f: FormRow, payload: Json, responseId: Option[UUID]): IO[Unit] =
+    store.enqueueEvent(f.id, FormPayload.event(payload), payload, responseId).void
 
   private def send(t: FormTargetRow, deliveryId: UUID, payload: Json): IO[(OutboxResult, Option[Int])] =
     t.kind match {
@@ -104,7 +113,7 @@ final class TargetService(store: TargetStore,
           case Some(u) =>
             NetGuard.check(u, policy).flatMap {
               case Left(r) => IO.pure((OutboxResult.Skip(r.message), None))
-              case Right(_) => StuiClient.postHook(hookHttp, u, FormPayload.chat(payload, zone), AppName)
+              case Right(_) => StuiClient.postHook(hookHttp, u, FormPayload.chat(payload, cfg.zone), AppName)
             }
         }
       case TargetKind.Webhook =>
@@ -124,7 +133,7 @@ final class TargetService(store: TargetStore,
           case (_, None) => IO.pure((OutboxResult.Skip("SMTP が設定されていません"), None))
           case (None, _) => IO.pure((OutboxResult.Skip("宛先がありません"), None))
           case (Some(a), Some(m)) =>
-            val (subject, body) = FormPayload.mail(payload, zone, AppName)
+            val (subject, body) = FormPayload.mail(payload, cfg.zone, AppName)
             Telemetry.span("mail.send")(m.send(Mail(a, t.name, subject, body))).as((OutboxResult.Sent, None))
         }
       case k => IO.pure((OutboxResult.Skip(s"知らない種類です: $k"), None))
@@ -176,20 +185,25 @@ final class TargetService(store: TargetStore,
       t.createdAt
     )
 
+  private def masked(d: FormTargetDto): FormTargetDto =
+    d.copy(
+      url = d.url.map(u =>
+        scala.util.Try(java.net.URI.create(u)).toOption.filter(_.getHost != null).fold("…")(x =>
+          s"${x.getScheme}://${x.getHost}/…"
+        )
+      ),
+      secret = None
+    )
+
   /** 送信待ちを送るワーカー（どのノードで動かしてもよい）. */
   def loop: IO[Nothing] = Periodic.run(10.seconds, 5.seconds, ErrorCode.DeliveryWorkerFailed)(deliverDue.void)
 
   /** 送る時刻が来た送信待ちを1回分送る（送った数）. */
   def deliverDue: IO[Int] =
     store.processDeliveries(50)(d =>
-      Telemetry.span("notify.deliver", "notify.kind" -> d.target.kind)(send(d.target, d.id, d.payload)).flatTap {
+      Telemetry.span("notify.deliver", "notify.kind" -> d.target.kind)(send(d.target, d.id, d.payload)).flatTap(
         (r, _) =>
-          val result = r match {
-            case OutboxResult.Sent => "ok"
-            case OutboxResult.Skip(_) => "skipped"
-            case OutboxResult.Retry(_) => "error"
-          }
-          Metrics.count("smohua.notifications.sent", "provider" -> d.target.kind, "result" -> result)
-      }
+          Metrics.count("smohua.notifications.sent", "provider" -> d.target.kind, "result" -> resultLabel(r))
+      )
     )
 }

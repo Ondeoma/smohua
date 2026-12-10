@@ -21,17 +21,17 @@ smohua が兄弟のサービスとやり取りする向きと、それぞれの�
 
 ## 2. skorimako（観測）
 
-stui と同じ `modules/observe`（otel4s）。`OTEL_EXPORTER_OTLP_ENDPOINT` がなければ何も送らない。
+sbirds-lib の `sbirds.observe`（otel4s）。`OTEL_EXPORTER_OTLP_ENDPOINT` がなければ何も送らない。
 
 - **ログ**: logback から OTLP へ。トレースの ID と操作したユーザー（`baggage.user.id`・`baggage.user.name`）が付く。標準出力は `LOG_FORMAT=text|json`。
 - **トレース**: HTTP の要求（`/api`・`/auth`・`/mcp`・`/oauth`）、SQL、外への呼び出し（`traceparent` を付ける）。業務のスパンは
   `form.create`・`form.submit`・`form.summary`・`notify.fanout`・`mail.send`・`stui.notify`・`push.send`。
 - **メトリクス**: JVM・HTTP・SQL に加えて、
-  - カウンター: `smohua.forms.created{via}`・`smohua.forms.status_changed{status}`・`smohua.responses.submitted{access,via}`・
+  - カウンター: `smohua.forms.created{via}`・`smohua.forms.status_changed{status}`・`smohua.responses.submitted{access,via}`・`smohua.responses.rejected{reason}`・`smohua.receipts{result,verified}`・
     `smohua.notifications.sent{provider,result}`・`smohua.push.sent{result}`・`smohua.logins{via}`
   - 増減: `smohua.sse.connections`
   - DB から読むゲージ: `smohua.users.total`・`smohua.users.active_24h`・`smohua.sessions.active`・`smohua.forms.total`・`smohua.forms.open`・
-    `smohua.responses.total`・`smohua.responses.last_24h`・`smohua.notify.outbox`（送信待ちが溜まっていないかのアラートに使える）
+    `smohua.responses.total`（概数）・`smohua.responses.last_24h`・`smohua.notify.outbox`・`smohua.notify.deliveries`（送信待ちが溜まっていないかのアラートに使える）
 - **ブラウザ（RUM）**: `SKORIMAKO_RUM_URL`・`SKORIMAKO_RUM_TOKEN` があれば、画面が `{URL}/rum.js` を読み込む（`GET /api/observe/rum`）。
 
 ## 3. skereru（メール）
@@ -42,8 +42,10 @@ skereru はメールサーバー（SMTP・IMAP・Web メール）で、通知用
   （`SMTP_HOST` は skereru、`SMTP_PORT=587`、`SMTP_TLS=starttls`）。
 - フォームの「設定」→「回答が届いたときの知らせ」→「メール」を選ぶと、持ち主と編集できる人のメールアドレス（IdP から受け取ったもの）に送る。
 - 「受付を始めたとき・締め切ったときも知らせる」を選ぶと、受付の開始・締め切り（受付期間の始まり・終わりを含む）も同じ宛先に送る。
-- **回答の控え**: 「回答した人に、回答の控えをメールで送る」を選ぶと、ログインして回答した人は IdP のアドレスへ、匿名のフォームは「メールアドレス」の質問の答えへ、
-  すべての質問と答えを送る。知らない人へ送り付けるのに使われないよう、同じアドレスへは1時間に5通まで。
+- **回答の控え**: 「回答した人に、回答の控えをメールで送る」を選ぶと、ログインして回答した人は IdP のアドレスへ、すべての質問と答えを送る。
+  匿名のフォームは「メールアドレス」の質問の答えへ送るが、宛先を確かめられないので、答えは載せない（題名と、回答した後に見せる文だけ）。
+  知らない人へ送り付けるのに使われないよう、同じアドレスへは1時間に5通、1つのフォームから1時間に100通まで。
+- 回答が続けて届いたときは、メール・stui・プッシュ通知は5分に1回にまとめる（画面内の通知は毎回出る）。
 - **決まったアドレス**: フォームの通知先（6.）に「メールアドレス」を足すと、smohua を使っていない人（問い合わせの窓口など）にも送れる。
 - 送信は `notify_outbox`（通知先は `form_delivery`）に積んで、裏のワーカーが送る（失敗は間を空けて5回〈通知先は8回〉まで）。
 
@@ -90,7 +92,7 @@ skiwi 側の取り決めは skiwi の `docs/smohua-integration.md`。smohua が 
 
 | 種類 | 送るもの |
 |---|---|
-| チャットの受信 Webhook（`chat_hook`） | `{"text": "**[見出し](URL)**\n\n要約", "username": "smohua"}`。回答の文は Markdown の記号を無害にしてから載せる |
+| チャットの受信 Webhook（`chat_hook`） | `{"text": "**[見出し](URL)**\n\n要約", "username": "smohua"}`。回答の文は Markdown の記号を無害にし、`@` は全角の `＠` にしてから載せる（メンションにさせない） |
 | Webhook（`webhook`） | イベントの JSON（下）。HMAC-SHA256 の署名付き |
 | メールアドレス（`mail`） | 見出し・要約・リンクのメール |
 

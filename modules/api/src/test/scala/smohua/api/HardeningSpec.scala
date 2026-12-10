@@ -17,6 +17,10 @@ class HardeningSpec extends FunSuite {
     assertEquals(Mail.headerValue("  山田\n太郎 "), "山田 太郎")
   }
 
+  test("チャット: 回答の文の @ はメンションにさせない（全角にする）") {
+    assertEquals(FormPayload.plain("@channel [x](y)"), "＠channel \\[x\\]\\(y\\)")
+  }
+
   test("例外の応答: 読めない本文は 400、それ以外は 500 で例外の文は出さない") {
     def run(e: Throwable) = Guards.recovered(HttpApp[IO](_ => IO.raiseError(e))).run(Request[IO]()).flatMap(r =>
       r.bodyText.compile.string.map(r.status -> _)

@@ -12,7 +12,7 @@ import sbirds.mail.{Mail, Mailer}
 import sbirds.observe.{Log, Metrics, Telemetry}
 import smohua.shared.*
 
-import java.time.{Instant, ZoneId}
+import java.time.Instant
 import scala.concurrent.duration.*
 
 /**
@@ -20,7 +20,8 @@ import scala.concurrent.duration.*
  *  - フォームの持ち主と編集できる人へ（form.notify で選ぶ）: 画面内の通知とプッシュ通知（PWA）はその場で出す.
  *    メール（SMTP. 送り先を skereru にすれば skereru に届く）と stui（POST /api/apps/notify）は、送信待ちの表（notify_outbox）に積み、裏のワーカーが送る.
  *    受付の開始・締め切りは statusEvents を選んだときだけ.
- *  - 回答した人へ（receipt）: 回答の控えをメールで送る（ログインして回答した人はそのアドレス、匿名なら「メールアドレス」の質問の答え）.
+ *  - 回答した人へ（receipt）: 回答の控えをメールで送る（ログインして回答した人は IdP のアドレスへ答えを載せて、
+ *    匿名なら「メールアドレス」の質問の答えへ、答えを載せずに）.
  *  - フォームの通知先へ（受信 Webhook・Webhook・メールアドレス）: TargetService が送る.
  * 複数ノードは SKIP LOCKED で送信待ちを取り合う. 失敗したら間を空けて送り直す.
  */
@@ -34,11 +35,16 @@ final class NotifyService(forms: FormStore,
 
   private val MailProvider = "mail"
   private val StuiProvider = "stui"
+  private val AppName = "smohua"
 
   /** 同じアドレスへの回答の控えは、1時間にこの数まで（匿名のフォームから知らない人へ送り付けられないように）. */
   private val ReceiptsPerHour = 5
 
-  private val zone: ZoneId = scala.util.Try(ZoneId.of(cfg.timezone)).getOrElse(ZoneId.of("Asia/Tokyo"))
+  /** 1つのフォームから送る回答の控えは、1時間にこの数まで（宛先を変えながら送り付けられないように）. */
+  private val ReceiptsPerFormHour = 100
+
+  /** 回答が続けて届いたときは、この間はプッシュ・メール・stui で知らせない（画面内の通知は出す）. */
+  private val Quiet = 5.minutes
 
   /** 回答が届いた. who は回答した人（ログインして回答したときだけ）. */
   def responseArrived(f: FormRow, r: ResponseRow, who: Option[User]): IO[Unit] = {
@@ -47,8 +53,8 @@ final class NotifyService(forms: FormStore,
       _.nonEmpty
     ).mkString("\n")
     Telemetry.span("notify.fanout", "form.id" -> f.id.toString)(
-      toWatchers(f, "response", s"「${f.title}」に回答が届きました", body, Paths.responses(f.id), r.userId) *>
-        receipt(f, r, who) *> targets.enqueue(f, payload)
+      toWatchers(f, "response", s"「${f.title}」に回答が届きました", body, Paths.responses(f.id), r.userId, Some(r.id)) *>
+        receipt(f, r, who) *> targets.enqueue(f, payload, Some(r.id))
     ).handleErrorWith(e => Log.report(ErrorCode.NotifyEnqueueFailed, e.toString, e))
   }
 
@@ -57,15 +63,16 @@ final class NotifyService(forms: FormStore,
     forms.stats(f.id).flatMap { (count, _) =>
       val now = Instant.now()
       val payload = FormPayload.status(f, accepting, count, now, cfg.publicUrl)
-      val t = FormPayload.text(payload, zone)
+      val t = FormPayload.text(payload, cfg.zone)
       IO.whenA(f.notice.statusEvents)(toWatchers(
         f,
         "status",
         t.title,
         t.lines.mkString("\n"),
         if accepting then Paths.fill(f.id) else Paths.responses(f.id),
+        None,
         None
-      )) *> targets.enqueue(f, payload)
+      )) *> targets.enqueue(f, payload, None)
     }.handleErrorWith(e => Log.report(ErrorCode.NotifyEnqueueFailed, e.toString, e))
 
   /**
@@ -78,57 +85,84 @@ final class NotifyService(forms: FormStore,
   def acceptingLoop: IO[Nothing] =
     Periodic.run(30.seconds, 10.seconds, ErrorCode.AcceptingWatchFailed)(syncAccepting(None))
 
-  /** 持ち主と編集できる人へ（except は知らせない人. 自分で回答した人）. */
+  /**
+   * 持ち主と編集できる人へ（except は知らせない人. 自分で回答した人）. 通知の行・送信待ちは、宛先の人数によらず1回の insert で入れる.
+   * 回答（responseId あり）が続けて届いたときは、Quiet の間に知らせた人には、画面内の通知だけを出す.
+   */
   private def toWatchers(f: FormRow,
                          kind: String,
                          title: String,
                          body: String,
                          link: String,
-                         except: Option[java.util.UUID]): IO[Unit] = {
+                         except: Option[java.util.UUID],
+                         responseId: Option[java.util.UUID]): IO[Unit] = {
     val n = f.notice
     val url = s"${cfg.publicUrl}$link"
-    forms.watchers(f.id).flatMap(ws =>
-      ws.toList.filterNot(except.contains).traverse_ { uid =>
-        IO.whenA(n.inApp)(forms.notify(uid, kind, Some(f.id), title, body.take(500), link).void *>
-          push.traverse_(_.send(
-            uid,
-            sbirds.push.PushMessage(title, body.take(300), link, Some(s"form:${f.id}"))
-          ).start.void)) *>
-          IO.whenA(n.mail && cfg.mail)(forms.enqueue(
-            uid,
-            MailProvider,
-            Json.obj(
-              "subject" -> s"[smohua] $title".asJson,
-              "body" -> List(title, "", body.take(2000), "", url, "", "-- ", "smohua（通知はフォームの「設定」で変えられます）")
-                .mkString("\n").asJson
+    for {
+      ws <- forms.watchers(f.id).map(_.toList.filterNot(except.contains))
+      quiet <- if responseId.isDefined then forms.notifiedRecently(f.id, kind, ws, Quiet) else IO.pure(Set.empty)
+      loud = ws.filterNot(quiet)
+      _ <- IO.whenA(n.inApp)(
+        forms.notifyMany(ws, kind, Some(f.id), responseId, title, body.take(500), link) *>
+          push.traverse_(p =>
+            loud.traverse_(uid =>
+              p.send(uid, sbirds.push.PushMessage(title, body.take(300), link, Some(s"form:${f.id}"))).start.void
             )
-          )) *>
-          // stui: チャンネルに出すなら持ち主の連携で1回だけ、DM なら連携している人それぞれに.
-          // title は stui がエスケープするのでそのまま、本文（回答者の書いた文を含む）は記号を無害にして送る
-          IO.whenA(n.stui && stui.isDefined && (n.stuiChannel.trim.isEmpty || uid == f.ownerId))(forms.enqueue(
-            uid,
-            StuiProvider,
-            Json.obj(
-              "title" -> title.asJson,
-              "text" -> body.take(2000).linesIterator.map(FormPayload.plain).mkString("\n").asJson,
-              "url" -> url.asJson,
-              "channel" -> Option(n.stuiChannel.trim).filter(_.nonEmpty).asJson
-            ).dropNullValues
-          ))
+          )
+      )
+      _ <- IO.whenA(n.mail && cfg.mail) {
+        val note = responseId.map(_ => s"続けて届いた回答は、${Quiet.toMinutes}分の間はメールで知らせません（回答の一覧で確かめられます）")
+        val (subject, text) = FormPayload.mail(title, List(body.take(2000)), url, AppName, note)
+        forms.enqueueMany(
+          loud,
+          MailProvider,
+          Some(f.id),
+          responseId,
+          Json.obj("subject" -> subject.asJson, "body" -> text.asJson)
+        ).void
       }
-    )
+      // stui: チャンネルに出すなら持ち主の連携で1回だけ、DM なら連携している人それぞれに.
+      // title は stui がエスケープするのでそのまま、本文（回答者の書いた文を含む）は記号を無害にして送る
+      _ <- IO.whenA(n.stui && stui.isDefined)(forms.enqueueMany(
+        loud.filter(uid => n.stuiChannel.trim.isEmpty || uid == f.ownerId),
+        StuiProvider,
+        Some(f.id),
+        responseId,
+        Json.obj(
+          "title" -> title.asJson,
+          "text" -> body.take(2000).linesIterator.map(FormPayload.plain).mkString("\n").asJson,
+          "url" -> url.asJson,
+          "channel" -> Option(n.stuiChannel.trim).filter(_.nonEmpty).asJson
+        ).dropNullValues
+      ).void)
+    } yield ()
   }
 
-  /** 回答の控え. ログインして回答した人は IdP のアドレス（なければ質問の答え）、匿名なら「メールアドレス」の質問の答えへ. */
+  /**
+   * 回答の控え. ログインして回答した人は IdP のアドレス（確かめられた宛先なので、答えも載せる）へ.
+   * それ以外（匿名の回答・IdP にアドレスがない人）は「メールアドレス」の質問の答えへ送るが、他人のアドレスを書かれても
+   * 好きな文を送らせないよう、答えは載せない. 宛先ごと・フォームごとの1時間あたりの数も抑える.
+   */
   private def receipt(f: FormRow, r: ResponseRow, who: Option[User]): IO[Unit] = {
     val answers = r.answers.as[Map[String, Json]].getOrElse(Map.empty)
-    val to = who.flatMap(_.email).filter(Forms.isEmail).orElse(Forms.receiptAddress(f.questions, answers))
+    val verified = who.flatMap(_.email).filter(Forms.isEmail)
+    val to = verified.map(_ -> true).orElse(Forms.receiptAddress(f.questions, answers).map(_ -> false))
     (f.notice.receipt && cfg.mail, to) match {
-      case (true, Some(a)) =>
-        val (subject, body) = FormPayload.receipt(f, answers, "smohua")
-        forms.enqueueMail(a, Json.obj("subject" -> subject.asJson, "body" -> body.asJson), ReceiptsPerHour).flatMap(
-          ok =>
-            Metrics.count("smohua.receipts", "result" -> (if ok then "queued" else "limited"))
+      case (true, Some((a, withAnswers))) =>
+        val (subject, body) = FormPayload.receipt(f, answers, AppName, withAnswers)
+        forms.enqueueMail(
+          a,
+          Some(f.id),
+          Some(r.id),
+          Json.obj("subject" -> subject.asJson, "body" -> body.asJson),
+          ReceiptsPerHour,
+          ReceiptsPerFormHour
+        ).flatMap(ok =>
+          Metrics.count(
+            "smohua.receipts",
+            "result" -> (if ok then "queued" else "limited"),
+            "verified" -> withAnswers.toString
+          )
         )
       case _ => IO.unit
     }
@@ -140,7 +174,7 @@ final class NotifyService(forms: FormStore,
       Telemetry.span("mail.send")(m.send(Mail(
         to,
         name,
-        c.get[String]("subject").getOrElse("[smohua]"),
+        c.get[String]("subject").getOrElse(s"[$AppName]"),
         c.get[String]("body").getOrElse("")
       ))).as(OutboxResult.Sent)
     (row.userId, row.address) match {
@@ -180,13 +214,8 @@ final class NotifyService(forms: FormStore,
         case (StuiProvider, _, Some(c)) => sendStui(row, c)
         case _ => IO.pure(OutboxResult.Skip("連携が設定されていません"))
       }
-      sent.handleError(e => OutboxResult.Retry(String.valueOf(e.getMessage).take(300))).flatTap { res =>
-        val result = res match {
-          case OutboxResult.Sent => "ok"
-          case OutboxResult.Skip(_) => "skipped"
-          case OutboxResult.Retry(_) => "error"
-        }
-        Metrics.count("smohua.notifications.sent", "provider" -> row.provider, "result" -> result)
-      }
+      sent.handleError(e => OutboxResult.Retry(String.valueOf(e.getMessage).take(300))).flatTap(res =>
+        Metrics.count("smohua.notifications.sent", "provider" -> row.provider, "result" -> resultLabel(res))
+      )
     }
 }
