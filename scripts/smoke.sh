@@ -2,6 +2,8 @@
 # 開発環境（DEV_LOGIN=true）で API を一通り呼ぶ確認用スクリプト。使い方: scripts/smoke.sh [BASE_URL]
 set -euo pipefail
 B=${1:-http://localhost:8118}
+# sbirds-lib の CSRF は、Cookie 付きで出どころのヘッダーが無い POST を断る. 画面からの要求と同じく Sec-Fetch-Site を付ける
+curl() { command curl -H 'Sec-Fetch-Site: same-origin' "$@"; }
 J=$(mktemp -d)
 CA="$J/a" CB="$J/b"
 req() { # cookie method path [json]
