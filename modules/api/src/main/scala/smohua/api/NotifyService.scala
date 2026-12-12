@@ -101,7 +101,9 @@ final class NotifyService(forms: FormStore,
     for {
       ws <- forms.watchers(f.id).map(_.toList.filterNot(except.contains))
       quiet <- if responseId.isDefined then forms.notifiedRecently(f.id, kind, ws, Quiet) else IO.pure(Set.empty)
-      loud = ws.filterNot(quiet)
+      // 画面の外（プッシュ・メール・stui）へは、使える人（無効・IdP で停止中でない）にだけ知らせる. 画面内の通知は残す（戻ったときに見られる）
+      active <- users.activeOf(ws)
+      loud = ws.filter(u => !quiet(u) && active(u))
       _ <- IO.whenA(n.inApp)(
         forms.notifyMany(ws, kind, Some(f.id), responseId, title, body.take(500), link) *>
           push.traverse_(p =>
@@ -181,26 +183,36 @@ final class NotifyService(forms: FormStore,
       case (_, Some(a)) => send(a, "")
       case (Some(uid), None) =>
         users.find(uid).flatMap {
-          case Some(u) if !u.disabled && u.email.exists(_.contains("@")) => send(u.email.get, u.name)
-          case _ => IO.pure(OutboxResult.Skip("宛先のユーザーが無効か、メールアドレスがありません"))
+          case Some(u) if u.active && u.email.exists(_.contains("@")) => send(u.email.get, u.name)
+          case _ => IO.pure(OutboxResult.Skip("宛先のユーザーが無効（IdP で停止中を含む）か、メールアドレスがありません"))
         }
       case _ => IO.pure(OutboxResult.Skip("宛先がありません"))
     }
   }
 
-  /** stui へ通知する（本人の連携のトークンで）. 401 なら連携が切れているので外す（StuiClient）. */
+  /**
+   * stui へ通知する（本人の連携のトークンで）. 401 なら連携が切れているので外す（StuiClient）.
+   * 本人が無効・IdP で停止中なら送らない（連携は消さないので、戻ればまた送れる）.
+   */
   private def sendStui(row: OutboxRow, c: StuiClient): IO[OutboxResult] =
     row.userId match {
       case None => IO.pure(OutboxResult.Skip("宛先がありません"))
       case Some(uid) =>
-        val h = row.payload.hcursor
-        val m = StuiMessage(
-          h.get[String]("title").getOrElse(""),
-          h.get[String]("text").getOrElse(""),
-          h.get[String]("url").getOrElse("")
-        )
-        Telemetry.span("stui.notify")(c.notify(uid, m, h.get[String]("channel").toOption)).map(_._1)
+        users.find(uid).flatMap {
+          case Some(u) if u.active => notifyStui(row, c, uid)
+          case _ => IO.pure(OutboxResult.Skip("宛先のユーザーが無効（IdP で停止中を含む）です"))
+        }
     }
+
+  private def notifyStui(row: OutboxRow, c: StuiClient, uid: java.util.UUID): IO[OutboxResult] = {
+    val h = row.payload.hcursor
+    val m = StuiMessage(
+      h.get[String]("title").getOrElse(""),
+      h.get[String]("text").getOrElse(""),
+      h.get[String]("url").getOrElse("")
+    )
+    Telemetry.span("stui.notify")(c.notify(uid, m, h.get[String]("channel").toOption)).map(_._1)
+  }
 
   /** 送信待ちの通知を送るワーカー（全ノードで動かし、SKIP LOCKED で取り合う）. */
   def outboxLoop: IO[Nothing] = Periodic.run(10.seconds, 5.seconds, ErrorCode.NotifyWorkerFailed)(sendDue.void)

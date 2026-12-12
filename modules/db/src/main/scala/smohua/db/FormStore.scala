@@ -170,11 +170,15 @@ final class FormStore(xa: Transactor[IO]) extends TxStore(xa) {
     ).flatten
     for {
       n <- (fr"update form" ++ Sql.set(sets) ++ fr"where id = $id and deleted_at is null").update.run
+      // 新しく加える共同編集者は、IdP で止めた人を除く（すでに加えてある人は、止めていても残す）
       _ <- editorIds.filter(_ => n > 0).traverse_(ids =>
-        sql"delete from form_editor where form_id = $id".update.run *>
-          sql"""insert into form_editor (form_id, user_id)
-                     select $id, u.id from app_user u join form f on f.id = $id
-                     where u.id = any(${ids.distinct.toArray}) and not u.disabled and u.id <> f.owner_id""".update.run
+        sql"select user_id from form_editor where form_id = $id".query[UUID].to[List].flatMap(before =>
+          sql"delete from form_editor where form_id = $id".update.run *>
+            sql"""insert into form_editor (form_id, user_id)
+                       select $id, u.id from app_user u join form f on f.id = $id
+                       where u.id = any(${ids.distinct.toArray}) and not u.disabled
+                         and (u.idp_revoked_at is null or u.id = any(${before.toArray})) and u.id <> f.owner_id""".update.run
+        )
       )
       _ <- if n > 0 then event(id, "form.updated") else ().pure[ConnectionIO]
       f <- findC(id)

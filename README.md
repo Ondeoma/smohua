@@ -113,6 +113,8 @@ STATIC_DIR=dist/static java -cp 'dist/lib/*' smohua.app.Main
 くわしくは [docs/integrations.md](docs/integrations.md)。
 
 - **OIDC（sruru）**: 兄弟と同じ OIDC ログイン（認可コード + PKCE。state は DB に置く）。
+- **使えなくなった人を止める（sruru）**: sruru で無効にした・アクセスを外した・同意を取り消した・削除した人を smohua でも止める（セッションを消し、API キー・SSE・通知を断る。sruru で戻せばそのまま使える）。
+  sruru のアプリの設定で `user_update_uri = ${PUBLIC_URL}/auth/user-events` を登録する。取りこぼしの保険に 1 日 1 回 sruru と照らし合わせる。
 - **アイコン（sruru）**: sruru で登録したアイコン（ID トークンの `picture`）を、ログインのたびに写す。sruru でアイコンを外したら、次のログインで smohua でも外れる。
   smohua の画面からはアイコンを変えない（兄弟で「自分で登録したアイコン」を持つものは、それがない間だけ IdP のものを使う。smohua は常に IdP のものを使う）。
 - **skorimako（ログ・トレース・メトリクス）**: sbirds-lib の `sbirds.observe`。HTTP・SQL・外への呼び出しのスパンに加えて、業務のスパン

@@ -12,7 +12,7 @@ import smohua.api.*
 import sbirds.auth.{IdpDirectory, OidcClient, OidcConfig}
 import smohua.auth.SecretBox
 import smohua.core.ErrorCode
-import sbirds.http.{Errors, Health, Spa}
+import sbirds.http.{Errors, Health, Spa, UserEventRoutes, UserReconciler}
 import smohua.db.*
 import sbirds.links.IntegrationTokenStore
 import sbirds.mail.{SmtpConfig, SmtpMailer}
@@ -62,6 +62,7 @@ object Main extends IOApp.Simple {
         box = SecretBox(cfg.appSecret)
         oidc <- Resource.eval(cfg.oidc.traverse(OidcClient.create(_, http)))
         sess = new SessionAuth(users, cfg.api)
+        idpEvents = new IdpUserEvents(users, activity)
         pushStore = new sbirds.push.PushStore(xa, maxPerUser = Some(PushRoutes.MaxPerUser))
         push <- Resource.eval(sbirds.push.PushService.create(pushStore, http, cfg.api.publicUrl, "smohua"))
         // 利用者が決めた URL（フォームの通知先）へは、確かめた IP にそのままつなぐクライアントで送る（リダイレクトは追わない）
@@ -83,7 +84,9 @@ object Main extends IOApp.Simple {
           notifier.acceptingLoop,
           feed.loop,
           purgeLoop(users, forms, targetStore, activity, lock)
-        )
+        ) :+
+          // IdP（sruru）との 1 日 1 回の照らし合わせ（知らせの取りこぼしの保険. OIDC を使うときだけ）
+          UserReconciler.optional(oidc, http, lock, idpEvents)(users.oidcSubs)
         _ <- loops.traverse_(_.background)
         rest =
           // ロードバランサー用のヘルスチェック。DB（プライマリ）に書けない状態なら 503
@@ -93,6 +96,8 @@ object Main extends IOApp.Simple {
             s"ok ${cfg.nodeId}",
             e => sbirds.observe.Log.report(ErrorCode.HealthCheckFailed, e.toString)
           ) <+>
+            // IdP（sruru）からの利用者の変更の知らせ（署名付きの JWT で確かめる. Cookie を使わないので CSRF の対象外）
+            UserEventRoutes.optional(oidc, idpEvents) <+>
             new AuthRoutes(oidc, users, activity, sess, cfg.api).routes <+>
             new UserRoutes(users, activity, new IdpDirectory(http, cfg.oidc), sess).routes <+>
             new FormRoutes(forms, svc, sess).routes <+>
@@ -136,7 +141,10 @@ object Main extends IOApp.Simple {
   private def gauges(xa: doobie.Transactor[IO]): Resource[IO, Unit] = {
     def q(sqlText: doobie.Fragment): IO[Long] = sqlText.query[Long].unique.transact(xa)
     List(
-      Metrics.gauge("smohua.users.total", "有効なユーザーの数")(q(sql"select count(*) from app_user where not disabled")),
+      Metrics.gauge(
+        "smohua.users.total",
+        "有効なユーザーの数"
+      )(q(sql"select count(*) from app_user where not disabled and idp_revoked_at is null")),
       Metrics.gauge(
         "smohua.users.active_24h",
         "24時間以内にログインしたユーザーの数"

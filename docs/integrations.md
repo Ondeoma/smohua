@@ -18,6 +18,9 @@ smohua が兄弟のサービスとやり取りする向きと、それぞれの�
 - **アイコン**: `picture`（sruru で登録したアイコンの URL）を `avatar_url` にそのまま写す。sruru でアイコンを外すと `picture` がなくなるので、次のログインで smohua でも外れる
   （`UserStore.upsert`。stui・skea は「自分で登録したアイコンがない間だけ」IdP のものを使うが、smohua は自分で登録する機能を持たないので、常に IdP のものを使う）。
 - `ADMIN_GROUPS` のグループに入っている人は管理者。
+- **使えなくなった人**: `POST /auth/user-events`（sruru の `user_update_uri`）の知らせと、1 日 1 回の照らし合わせ（`POST {issuer}/api/directory/status`）で、
+  `app_user.idp_revoked_at` を付け・外す（`IdpUserEvents`）。印がある間は、セッション（消す）・API キー・開いたままの SSE・画面の外への通知（プッシュ・メール・stui）を断る。
+  管理者が付ける「無効」とは別の印で、フォームは締め切らない。OIDC のログインに成功したときにも外す。
 
 ## 2. skorimako（観測）
 
