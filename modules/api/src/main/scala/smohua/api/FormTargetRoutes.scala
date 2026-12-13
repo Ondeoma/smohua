@@ -23,12 +23,14 @@ final class FormTargetRoutes(svc: FormService,
     case req @ POST -> Root / "api" / "forms" / UuidVar(id) / "targets" => postTargets(req, id)
     case req @ PUT -> Root / "api" / "forms" / UuidVar(id) / "targets" / UuidVar(tid) => putTarget(req, id, tid)
     case req @ DELETE -> Root / "api" / "forms" / UuidVar(id) / "targets" / UuidVar(tid) => deleteTarget(req, id, tid)
+    case req @ POST -> Root / "api" / "forms" / UuidVar(id) / "targets" / UuidVar(tid) / "secret" =>
+      postTargetSecret(req, id, tid)
     case req @ POST -> Root / "api" / "forms" / UuidVar(id) / "targets" / UuidVar(tid) / "test" =>
       postTargetTest(req, id, tid)
   }
 
   private def getTargets(req: Request[IO], id: UUID): IO[Response[IO]] =
-    // 鍵と URL の全体は、画面（Cookie のセッション）か write スコープのキーにだけ返す
+    // URL の全体は、画面（Cookie のセッション）か write スコープのキーにだけ返す（署名の鍵は作ったときだけ. 受信 Webhook の URL は伏せる）
     owned(req, id, write = false)((s, f) => targets.list(f, full = s.isSession || s.canWrite).flatMap(Ok(_)))
 
   private def postTargets(req: Request[IO], id: UUID): IO[Response[IO]] =
@@ -43,6 +45,12 @@ final class FormTargetRoutes(svc: FormService,
       body[FormTargetReq](req)(r =>
         respond(targets.update(f, tid, r))(t => audit(s, "form.target.update", f, t) *> Ok(t))
       )
+    )
+
+  // Webhook の署名の鍵を作り直す（新しい鍵は、この応答でだけ返す）
+  private def postTargetSecret(req: Request[IO], id: UUID, tid: UUID): IO[Response[IO]] =
+    owned(req, id, write = true)((s, f) =>
+      respond(targets.regenerate(f, tid))(t => audit(s, "form.target.secret", f, t) *> Ok(t))
     )
 
   private def deleteTarget(req: Request[IO], id: UUID, tid: UUID): IO[Response[IO]] =

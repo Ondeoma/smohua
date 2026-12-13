@@ -57,6 +57,8 @@ object Api extends sbirds.web.ApiBase {
     put[FormTargetDto](s"/api/forms/$id/targets/$tid", r.asJson.dropNullValues)
   def deleteTarget(id: UUID, tid: UUID): Future[Unit] = delete(s"/api/forms/$id/targets/$tid")
   def testTarget(id: UUID, tid: UUID): Future[Unit] = postUnit(s"/api/forms/$id/targets/$tid/test")
+  def regenerateTargetSecret(id: UUID, tid: UUID): Future[FormTargetDto] =
+    post[FormTargetDto](s"/api/forms/$id/targets/$tid/secret")
 
   // ---------------------------------------------------------------- 回答する側
 

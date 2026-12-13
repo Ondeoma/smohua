@@ -163,7 +163,7 @@ class IdpRevokeSpec extends DbSuite {
       noHttp,
       sbirds.net.NetGuard.Policy.publicOnly,
       Some(mailer),
-      SecretBox("test-secret-0123456789"),
+      SecretBox("test-secret-0123456789-abcdefghijkl"),
       cfg
     )
     val notifier = new NotifyService(forms, e.users, targets, None, Some(mailer), None, cfg)

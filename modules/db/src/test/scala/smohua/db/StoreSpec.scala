@@ -260,6 +260,7 @@ class StoreSpec extends DbSuite {
         Some("https://x.example"),
         None,
         None,
+        None,
         List(FormEvent.ResponseCreated),
         true,
         None,

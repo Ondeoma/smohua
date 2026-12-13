@@ -13,12 +13,16 @@ import smohua.shared.*
 import java.time.Instant
 import java.util.UUID
 
-/** フォームの通知先の行（secretEnc は webhook の署名の鍵を暗号化したもの）。 */
+/**
+ * フォームの通知先の行. urlEnc は送り先の URL、secretEnc は webhook の署名の鍵を暗号化したもの（開くのは TargetService）。
+ * url は暗号化して移す前の平文（起動のときに SecretRewrap.Plain で移す. SecretJobs）。
+ */
 final case class FormTargetRow(id: UUID,
                                formId: UUID,
                                name: String,
                                kind: String,
                                url: Option[String],
+                               urlEnc: Option[String],
                                address: Option[String],
                                secretEnc: Option[String],
                                events: List[String],
@@ -39,7 +43,7 @@ final class TargetStore(xa: Transactor[IO]) extends TxStore(xa) {
   val MaxAttempts = 8
 
   private val cols =
-    fr"t.id, t.form_id, t.name, t.kind, t.url, t.address, t.secret_enc, t.events, t.enabled, t.last_error, t.created_at"
+    fr"t.id, t.form_id, t.name, t.kind, t.url, t.url_enc, t.address, t.secret_enc, t.events, t.enabled, t.last_error, t.created_at"
 
   private val select = fr"select" ++ cols ++ fr"from form_target t"
 
@@ -52,16 +56,21 @@ final class TargetStore(xa: Transactor[IO]) extends TxStore(xa) {
   def count(formId: UUID): IO[Int] = tx(sql"select count(*) from form_target where form_id = $formId".query[Int].unique)
 
   def insert(t: FormTargetRow): IO[Unit] = tx(
-    sql"""insert into form_target (id, form_id, name, kind, url, address, secret_enc, events, enabled)
-          values (${t.id}, ${t.formId}, ${t.name}, ${t.kind}, ${t.url}, ${t.address}, ${t.secretEnc}, ${t.events}, ${t.enabled})""".update.run.void
+    sql"""insert into form_target (id, form_id, name, kind, url, url_enc, address, secret_enc, events, enabled)
+          values (${t.id}, ${t.formId}, ${t.name}, ${t.kind}, ${t.url}, ${t.urlEnc}, ${t.address}, ${t.secretEnc}, ${t.events},
+                  ${t.enabled})""".update.run.void
   )
 
-  /** 名前・送り先・きっかけ・有効を変える（種類と署名の鍵は変えない）。前の失敗の理由は消す。 */
-  def update(formId: UUID, id: UUID, r: FormTargetReq): IO[Boolean] = tx(
-    sql"""update form_target set name = ${r.name}, url = ${r.url}, address = ${r.address}, events = ${r.events},
+  /** 名前・送り先（暗号化した URL）・きっかけ・有効を変える（種類と署名の鍵は変えない）。前の失敗の理由は消す。 */
+  def update(formId: UUID, id: UUID, r: FormTargetReq, urlEnc: Option[String]): IO[Boolean] = tx(
+    sql"""update form_target set name = ${r.name}, url = null, url_enc = $urlEnc, address = ${r.address}, events = ${r.events},
             enabled = ${r.enabled}, last_error = null
           where id = $id and form_id = $formId""".update.run.map(_ > 0)
   )
+
+  /** 署名の鍵（暗号化したもの）を替える. */
+  def setSecret(formId: UUID, id: UUID, secretEnc: String): IO[Boolean] =
+    tx(sql"update form_target set secret_enc = $secretEnc where id = $id and form_id = $formId".update.run.map(_ > 0))
 
   def delete(formId: UUID, id: UUID): IO[Boolean] =
     tx(sql"delete from form_target where id = $id and form_id = $formId".update.run.map(_ > 0))

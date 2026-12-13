@@ -67,7 +67,7 @@ class ApiSpec extends DbSuite {
       (calls, mails, feed, hooks) =>
         val users = new UserStore(xa); val forms = new FormStore(xa); val activity = new ActivityStore(xa);
         val tokens = new IntegrationTokenStore(xa)
-        val box = SecretBox("test-secret-0123456789")
+        val box = SecretBox("test-secret-0123456789-abcdefghijkl")
         // 偽の stui: トークンが "revoked" なら 401
         val stui = Client.fromHttpApp(HttpRoutes.of[IO] {
           case req @ POST -> Root / "api" / "apps" / "notify" =>
@@ -290,8 +290,16 @@ class ApiSpec extends DbSuite {
       _ <- drain(e)
       owner <- newUser(e.users, "持ち主"); editor <- newUser(e.users, "編集者")
       ko <- key(e, owner)
-      _ <- e.tokens.saveToken(owner.id, "stui", e.box.encrypt("owner-token"))
-      _ <- e.tokens.saveToken(editor.id, "stui", e.box.encrypt("revoked"))
+      _ <- e.tokens.saveToken(
+        owner.id,
+        "stui",
+        e.box.encrypt("owner-token", sbirds.links.LinkClient.tokenContext(owner.id, "stui"))
+      )
+      _ <- e.tokens.saveToken(
+        editor.id,
+        "stui",
+        e.box.encrypt("revoked", sbirds.links.LinkClient.tokenContext(editor.id, "stui"))
+      )
       c <- call(
         e,
         Method.POST,
@@ -333,8 +341,16 @@ class ApiSpec extends DbSuite {
       e <- env(xa)
       _ <- drain(e)
       owner <- newUser(e.users, "持ち主"); editor <- newUser(e.users, "編集者")
-      _ <- e.tokens.saveToken(owner.id, "stui", e.box.encrypt("owner-token"))
-      _ <- e.tokens.saveToken(editor.id, "stui", e.box.encrypt("revoked"))
+      _ <- e.tokens.saveToken(
+        owner.id,
+        "stui",
+        e.box.encrypt("owner-token", sbirds.links.LinkClient.tokenContext(owner.id, "stui"))
+      )
+      _ <- e.tokens.saveToken(
+        editor.id,
+        "stui",
+        e.box.encrypt("revoked", sbirds.links.LinkClient.tokenContext(editor.id, "stui"))
+      )
       f0 <- e.forms.create(owner.id, "問い合わせ", "", List(QuestionDto("name", QuestionKind.Short, "お名前")))
       f <- e.forms.update(
         f0.id,
@@ -643,6 +659,110 @@ class ApiSpec extends DbSuite {
       _ <- call(e, Method.POST, "/api/notifications/read", Some(k), Some(Json.obj("ids" -> Json.arr())))
       m <- e.forms.unread(u.id)
     } yield assertEquals((bad._1, n, m), (Status.BadRequest, 1, 0))
+  }
+
+  /** 前の形（v1: AAD なし、鍵は SHA-256(salt + APP_SECRET)）の暗号文. */
+  private def legacyV1(plain: String): String = {
+    val key = java.security.MessageDigest.getInstance("SHA-256")
+      .digest(("smohua-secret-box:" + "test-secret-0123456789-abcdefghijkl").getBytes("UTF-8"))
+    val iv = Array.fill[Byte](12)(5)
+    val c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+    c.init(
+      javax.crypto.Cipher.ENCRYPT_MODE,
+      new javax.crypto.spec.SecretKeySpec(key, "AES"),
+      new javax.crypto.spec.GCMParameterSpec(128, iv)
+    )
+    "v1:" + java.util.Base64.getEncoder.encodeToString(iv ++ c.doFinal(plain.getBytes("UTF-8")))
+  }
+
+  withDb("通知先の秘密の値: DB には暗号文だけ. 署名の鍵は作ったとき・作り直したときだけ返す. 受信 Webhook の URL は伏せる. 前の形は起動のときに v2 に移す") {
+    xa =>
+      import doobie.implicits.*
+      import doobie.postgres.implicits.*
+      def ctx(col: String, id: UUID) = sbirds.auth.SecretBox.context("form_target", col, id)
+      type Row = (Option[String], Option[String], Option[String])
+      def row(id: UUID): IO[Row] =
+        sql"select url, url_enc, secret_enc from form_target where id = $id".query[Row].unique.transact(xa)
+      for {
+        e <- env(xa)
+        isV2 = (v: Option[String]) => v.exists(_.startsWith(e.box.currentPrefix))
+        owner <- newUser(e.users, "鍵の持ち主")
+        ko <- key(e, owner)
+        c <-
+          call(e, Method.POST, "/api/forms", Some(ko), Some(Json.obj("title" -> "鍵".asJson, "questions" -> Json.arr())))
+        base = s"/api/forms/${id(c._2)}/targets"
+        chatUrl = "https://hooks.example.com/hooks/secret-token-1"
+        chat <- call(
+          e,
+          Method.POST,
+          base,
+          Some(ko),
+          Some(FormTargetReq("チャット", TargetKind.ChatHook, url = Some(chatUrl)).asJson)
+        )
+        chatId = UUID.fromString(id(chat._2))
+        // 受信 Webhook の URL は伏せて返す
+        _ = assertEquals(chat._2.hcursor.get[String]("url").toOption, Some("https://hooks.example.com/…en-1"))
+        wh <- call(
+          e,
+          Method.POST,
+          base,
+          Some(ko),
+          Some(FormTargetReq("基幹", TargetKind.Webhook, url = Some("https://hooks.example.com/wh")).asJson)
+        )
+        whId = UUID.fromString(id(wh._2))
+        secret = wh._2.hcursor.get[String]("secret").getOrElse(fail(wh._2.noSpaces))
+        // 一覧では署名の鍵を返さない
+        all <- call(e, Method.GET, base, Some(ko))
+        _ = assert(all._2.asArray.get.forall(_.hcursor.get[String]("secret").isLeft), all._2.noSpaces)
+        _ = assert(!all._2.noSpaces.contains("secret-token-1"), all._2.noSpaces)
+        // DB には暗号文（v2）だけ
+        r1 <- row(chatId)
+        _ = assert(r1._1.isEmpty && isV2(r1._2), r1)
+        _ = assertEquals(r1._2.flatMap(e.box.decrypt(_, ctx("url_enc", chatId))), Some(chatUrl))
+        r2 <- row(whId)
+        _ = assert(r2._1.isEmpty && isV2(r2._2) && isV2(r2._3), r2)
+        _ = assertEquals(r2._3.flatMap(e.box.decrypt(_, ctx("secret_enc", whId))), Some(secret))
+        // 伏せた URL のまま保存しても、今の URL のまま
+        up <- call(
+          e,
+          Method.PUT,
+          s"$base/$chatId",
+          Some(ko),
+          Some(FormTargetReq("チャット2", TargetKind.ChatHook, url = chat._2.hcursor.get[String]("url").toOption).asJson)
+        )
+        _ = assertEquals(up._1, Status.Ok, up._2.noSpaces)
+        r3 <- row(chatId)
+        _ = assertEquals(r3._2.flatMap(e.box.decrypt(_, ctx("url_enc", chatId))), Some(chatUrl))
+        // 作り直すと、その応答でだけ新しい鍵を返す（受信 Webhook には鍵がない）
+        re <- call(e, Method.POST, s"$base/$whId/secret", Some(ko))
+        fresh = re._2.hcursor.get[String]("secret").getOrElse(fail(re._2.noSpaces))
+        _ = assert(fresh != secret && fresh.length >= 24)
+        _ <- call(e, Method.POST, s"$base/$chatId/secret", Some(ko)).map(r => assertEquals(r._1, Status.BadRequest))
+        // 前の形: 平文の URL と v1 の署名の鍵・連携のトークン. 起動のときの処理で v2 に移す
+        _ <-
+          sql"update form_target set url = 'https://hooks.example.com/hooks/legacy', url_enc = null where id = $chatId"
+            .update.run.transact(xa)
+        _ <-
+          sql"update form_target set secret_enc = ${legacyV1("legacy-secret")} where id = $whId".update.run.transact(xa)
+        _ <- e.tokens.saveToken(owner.id, "stui", legacyV1("old-token"))
+        _ <- SecretJobs.run(xa, new JobLock(xa, "test-node"), e.box)
+        r4 <- row(chatId)
+        _ = assert(r4._1.isEmpty && isV2(r4._2), r4)
+        _ = assertEquals(
+          r4._2.flatMap(e.box.decrypt(_, ctx("url_enc", chatId))),
+          Some("https://hooks.example.com/hooks/legacy")
+        )
+        r5 <- row(whId)
+        _ = assert(isV2(r5._3), r5)
+        _ = assertEquals(r5._3.flatMap(e.box.decrypt(_, ctx("secret_enc", whId))), Some("legacy-secret"))
+        tok <- e.tokens.token(owner.id, "stui")
+        _ = assertEquals(
+          (isV2(tok), tok.flatMap(e.box.decrypt(_, sbirds.links.LinkClient.tokenContext(owner.id, "stui")))),
+          (true, Some("old-token"))
+        )
+        // 別の行の暗号文は開けない
+        _ = assertEquals(r5._3.flatMap(e.box.decrypt(_, ctx("secret_enc", chatId))), None)
+      } yield ()
   }
 
   withDb("通知先: 受信 Webhook・署名付きの Webhook・メールアドレス・回答の控え・受付の開始と締め切り") { xa =>

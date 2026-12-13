@@ -42,11 +42,11 @@ object Config {
         case (None, None, None) if devLogin => Right(None)
         case _ => Left("OIDC_ISSUER・OIDC_CLIENT_ID・OIDC_CLIENT_SECRET を設定してください（開発中は DEV_LOGIN=true で省略できます）")
       }
+      // 秘密の値（連携のトークン・通知先の URL と署名の鍵）を暗号化する鍵（32 文字以上. 開発用のログインのときだけ省ける）
       secret <- opt("APP_SECRET") match {
-        case Some(s) if s.length >= 16 => Right(s)
-        case Some(_) => Left("APP_SECRET は16文字以上にしてください")
-        case None if devLogin => Right("smohua-development-secret")
-        case None => Left("APP_SECRET（16文字以上の秘密の値）を設定してください")
+        case Some(s) => sbirds.auth.SecretBox.checkSecret(s)
+        case None if devLogin => Right("smohua-development-secret-0123456789")
+        case None => Left("APP_SECRET（32 文字以上の乱数. 秘密の値を暗号化する鍵）を設定してください")
       }
       clients <- sbirds.oauth.OAuthClient.fromEnv(sbirds.oauth.OAuthClient.Rules(itemError =
         "OAUTH_CLIENTS の各要素には id・secret（16文字以上）・redirectUri（https://。開発中は http://localhost:…/ も可）を指定してください"
@@ -101,6 +101,7 @@ object Config {
           )
         },
         appSecret = secret,
+        appSecretPrevious = sbirds.auth.SecretBox.previous(opt("APP_SECRET_PREVIOUS")),
         notifyPolicy = notifyPolicy,
         nodeId = opt("NODE_ID").getOrElse(java.net.InetAddress.getLocalHost.getHostName + "-" +
           java.util.UUID.randomUUID().toString.take(8))

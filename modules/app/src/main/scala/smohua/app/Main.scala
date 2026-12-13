@@ -28,6 +28,7 @@ final case class AppConfig(port: Int,
                            staticDir: Option[String],
                            smtp: Option[SmtpConfig],
                            appSecret: String,
+                           appSecretPrevious: List[String] = Nil,
                            nodeId: String,
                            /** フォームの通知先（受信 Webhook・Webhook）へ送ってよい宛先（NOTIFY_ALLOW_INTERNAL） */
                            notifyPolicy: sbirds.net.NetGuard.Policy = sbirds.net.NetGuard.Policy.publicOnly)
@@ -59,7 +60,8 @@ object Main extends IOApp.Simple {
         activity = new ActivityStore(xa)
         tokens = new IntegrationTokenStore(xa)
         lock = new JobLock(xa, cfg.nodeId)
-        box = SecretBox(cfg.appSecret)
+        // 秘密の値の暗号化（APP_SECRET の鍵. 前の鍵は APP_SECRET_PREVIOUS）
+        box = SecretBox(cfg.appSecret, cfg.appSecretPrevious)
         oidc <- Resource.eval(cfg.oidc.traverse(OidcClient.create(_, http)))
         sess = new SessionAuth(users, cfg.api)
         idpEvents = new IdpUserEvents(users, activity)
@@ -83,7 +85,9 @@ object Main extends IOApp.Simple {
           targets.loop,
           notifier.acceptingLoop,
           feed.loop,
-          purgeLoop(users, forms, targetStore, activity, lock)
+          purgeLoop(users, forms, targetStore, activity, lock),
+          // 平文の通知先の URL を暗号化して移し、前の形式・前の鍵の暗号文を書き直す（起動のときに 1 回. 1 ノードだけ）
+          SecretJobs.run(xa, lock, box)
         ) :+
           // IdP（sruru）との 1 日 1 回の照らし合わせ（知らせの取りこぼしの保険. OIDC を使うときだけ）
           UserReconciler.optional(oidc, http, lock, idpEvents)(users.oidcSubs)

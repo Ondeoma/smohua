@@ -14,7 +14,9 @@ case class State(targets: RV[List[FormTargetDto]] = RV(Nil),
                  name: RV[String] = RV(""), kind: RV[String] = RV(TargetKind.ChatHook), url: RV[String] = RV(""),
                  address: RV[String] = RV(""), onResponse: RV[Boolean] = RV(true), onOpen: RV[Boolean] = RV(false),
                  onClose: RV[Boolean] = RV(false), enabled: RV[Boolean] = RV(true),
-                 testing: RV[Option[UUID]] = RV(None))
+                 testing: RV[Option[UUID]] = RV(None),
+                 // 作った・作り直した Webhook の署名の鍵（その応答でだけ受け取るので、閉じたら二度と表示しない）
+                 revealed: RV[Option[(UUID, String)]] = RV(None))
 
 def initState(props: Props) = State()
 
@@ -26,7 +28,7 @@ def dest(t: FormTargetDto): String = t.url.orElse(t.address).getOrElse("")
 def events(t: FormTargetDto): String = t.events.map(FormEvent.label).mkString("・")
 
 def edit(s: State, t: Option[FormTargetDto]): Unit = {
-  s.editId := t.map(_.id)
+  s.editId := t.map(_.id); s.revealed := None
   s.name := t.fold("")(_.name); s.kind := t.fold(TargetKind.ChatHook)(_.kind)
   s.url := t.flatMap(_.url).getOrElse(""); s.address := t.flatMap(_.address).getOrElse("")
   val ev = t.fold(List(FormEvent.ResponseCreated))(_.events)
@@ -45,8 +47,14 @@ def isMail(s: State) = s.kind.mapC(_ == TargetKind.Mail)
 def isChat(s: State) = s.kind.mapC(_ == TargetKind.ChatHook)
 def isWebhook(s: State) = s.kind.mapC(_ == TargetKind.Webhook)
 def kindLabel(s: State) = s.kind.mapC(TargetKind.label)
-/** 編集中の Webhook の署名の鍵（作った後だけ表示する）. */
-def secret(s: State) = computed { s.editId.v.flatMap(id => s.targets.v.find(_.id == id)).flatMap(_.secret).getOrElse("") }
+/** 編集中の Webhook の署名の鍵（作った・作り直した直後だけ表示する）. */
+def secret(s: State) = computed { s.revealed.v.filter(r => s.editId.v.contains(r._1)).map(_._2).getOrElse("") }
+
+def regenerate(s: State, props: Props): Unit = s.editId.v.foreach { id =>
+  Dialog.confirm("署名の鍵を作り直しますか？（前の鍵では署名を確かめられなくなります）", "作り直す") {
+    Toasts.report(Api.regenerateTargetSecret(props.formId, id)) { t => s.revealed := t.secret.map(t.id -> _); load(s, props) }
+  }
+}
 
 val kindOpts: List[Opt] = TargetKind.all.map(k => Opt(k, TargetKind.label(k)))
 
@@ -57,8 +65,9 @@ def save(s: State, props: Props): Unit = {
   }
   Toasts.report(f) { t =>
     load(s, props)
-    // 作った Webhook は、署名の鍵を見せるために開いたままにする
-    if (s.editId.v.isEmpty && t.kind == TargetKind.Webhook) s.editId := Some(t.id) else s.open := false
+    // 作った Webhook は、署名の鍵を見せるために開いたままにする（鍵は今だけ受け取る）
+    if (s.editId.v.isEmpty && t.kind == TargetKind.Webhook) { s.revealed := t.secret.map(t.id -> _); s.editId := Some(t.id) }
+    else s.open := false
     Toasts.show("通知先を保存しました")
   }
 }
@@ -117,14 +126,17 @@ def stuiName = AppNames.of("stui")
 
       <div v-if="isMail(s).mapC(!_)">
         <label class="field"><span>送り先の URL</span><input type="url" v-model="s.url" placeholder="https://…"></label>
+        <p v-if="isChat(s).mapC(_ && !isNew(s).v)" class="muted small">受信 Webhook の URL は鍵を兼ねるので伏せて表示します。変えないときはそのまま保存してください。</p>
         <p v-if="isChat(s)" class="muted small">{{ stuiName }}・Slack・Mattermost の受信 Webhook の URL です（{{ stuiName }} ではチャンネルの設定の「連携」で作れます）。
           見出しと回答の要約を <code>{"text": "…", "username": "smohua"}</code> で投稿します。チャンネルの全員に回答の要約が見えます。</p>
         <div v-if="isWebhook(s)">
           <p class="muted small">イベント（<code>response.created</code>・<code>form.opened</code>・<code>form.closed</code>）の JSON を POST します。回答はすべての質問の答えを含みます。
             ヘッダー <code>X-Smohua-Event</code> はイベントの名前、<code>X-Smohua-Delivery</code> は送信の ID（送り直しても同じ）、<code>X-Smohua-Signature</code> は本文の HMAC-SHA256（<code>sha256=…</code>）です。下の署名の鍵で確かめてください。</p>
           <div v-if="secret(s).mapC(_.nonEmpty)" class="field"><span>署名の鍵</span>
-            <div class="row"><code class="keytext grow">{{ secret(s) }}</code><button type="button" class="small" @click='Dom.copy(secret(s).v, "署名の鍵をコピーしました")'>コピー</button></div></div>
-          <p v-if="isNew(s)" class="muted small">署名の鍵は、保存すると作ります。</p>
+            <div class="row"><code class="keytext grow">{{ secret(s) }}</code><button type="button" class="small" @click='Dom.copy(secret(s).v, "署名の鍵をコピーしました")'>コピー</button></div>
+            <p class="muted small">署名の鍵は今だけ表示します。控えておいてください。</p></div>
+          <p v-if="isNew(s)" class="muted small">署名の鍵は、保存すると作ります（作ったときだけ表示します）。</p>
+          <p v-if="isNew(s).mapC(!_)"><button type="button" class="small" @click="regenerate(s, props)">署名の鍵を作り直す</button></p>
         </div>
       </div>
 

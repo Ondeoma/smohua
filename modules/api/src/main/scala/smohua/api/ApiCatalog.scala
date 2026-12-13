@@ -37,9 +37,10 @@ object ApiCatalog {
     Endpoint(
       "POST",
       "/api/forms/{formId}/targets",
-      "通知先を作る {name, kind: chat_hook|webhook|mail, url?, address?, events: [response.created|form.opened|form.closed], enabled}"
+      "通知先を作る {name, kind: chat_hook|webhook|mail, url?, address?, events: [response.created|form.opened|form.closed], enabled}。webhook の署名の鍵 secret は、この応答でだけ返す"
     ),
-    Endpoint("PUT", "/api/forms/{formId}/targets/{targetId}", "通知先を変える（種類は変えられない）"),
+    Endpoint("PUT", "/api/forms/{formId}/targets/{targetId}", "通知先を変える（種類は変えられない. 伏せた URL のままなら今の URL のまま）"),
+    Endpoint("POST", "/api/forms/{formId}/targets/{targetId}/secret", "webhook の署名の鍵を作り直す（新しい鍵は、この応答でだけ返す）"),
     Endpoint("DELETE", "/api/forms/{formId}/targets/{targetId}", "通知先を削除する"),
     Endpoint("POST", "/api/forms/{formId}/targets/{targetId}/test", "通知先に試しの通知を送る（1人あたり1分に5回まで）"),
     Endpoint("GET", "/api/public/forms/{formId}", "回答する人に見せるフォーム"),

@@ -89,7 +89,8 @@ STATIC_DIR=dist/static java -cp 'dist/lib/*' smohua.app.Main
 | `HTTP_PORT` | 待ち受けるポート（既定 8080） |
 | `BIND_HOST` | 待ち受けるアドレス（既定 `0.0.0.0`。`DEV_LOGIN` のときは既定 `127.0.0.1`） |
 | `STATIC_DIR` | ビルドした画面（`dist/static`）。指定すると画面も配信する |
-| `APP_SECRET` | 16文字以上の秘密の値（必須。連携のトークンの暗号化に使う。**全ノードで同じ値**） |
+| `APP_SECRET` | 32 文字以上の乱数（必須。連携のトークン・通知先の URL と署名の鍵を DB に暗号化して持つ鍵。**全ノードで同じ値**。開発用のログインのときだけ省ける） |
+| `APP_SECRET_PREVIOUS` | 前の `APP_SECRET`（カンマ区切り. 入れ替えのときだけ. 起動のときに保存した秘密の値を今の鍵で書き直したら〔ログの `[secret-rewrap]`〕外す） |
 | `OIDC_ISSUER`・`OIDC_CLIENT_ID`・`OIDC_CLIENT_SECRET` | OIDC の IdP（sruru）。リダイレクト URI は `${PUBLIC_URL}/auth/callback`。ログアウトでは IdP からもログアウトし、`${PUBLIC_URL}/` に戻る（sruru 以外の IdP では、この戻り先も登録する）。`OIDC_GROUPS_CLAIM`（既定 `groups`） |
 | `ADMIN_GROUPS` | 管理者にする IdP のグループ（カンマ区切り） |
 | `TIMEZONE` | 新しいユーザーの既定のタイムゾーン（既定 `Asia/Tokyo`。CSV の日時に使う） |

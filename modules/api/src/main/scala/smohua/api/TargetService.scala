@@ -43,11 +43,20 @@ final class TargetService(store: TargetStore,
   private val TestsPerMinute = 5
   private val tests = new RateCounter(TestsPerMinute)
 
-  private def newSecret(): String = box.encrypt(Crypto.randomToken(24))
+  // 送り先の URL・署名の鍵の暗号化（文脈は「form_target.<列>:id」. 起動のときの書き直し SecretJobs と同じ形）
+  private def ctx(column: String, id: UUID): String = sbirds.auth.SecretBox.context("form_target", column, id)
+  private def sealUrl(id: UUID, url: String): String = box.encrypt(url, ctx("url_enc", id))
+  private def sealSecret(id: UUID, secret: String): String = box.encrypt(secret, ctx("secret_enc", id))
+
+  /** 送り先の URL（暗号文を開く. 移す前は平文の列）. */
+  private def urlOf(t: FormTargetRow): Option[String] = box.reveal(t.urlEnc, t.url, ctx("url_enc", t.id))
+
+  /** 署名の鍵（開けなければ None）. */
+  private def secretOf(t: FormTargetRow): Option[String] = t.secretEnc.flatMap(box.decrypt(_, ctx("secret_enc", t.id)))
 
   /**
-   * 通知先の一覧. full でなければ（参照専用の API キー）、署名の鍵は返さず、URL はホストまでにする
-   * （受信 Webhook の URL は鍵を兼ねるので、読み取りのキーが漏れても、偽の通知を送れないように）.
+   * 通知先の一覧. 署名の鍵は返さない（作ったとき・作り直したときだけ）. 受信 Webhook の URL は伏せる（鍵を兼ねるので）.
+   * full でなければ（参照専用の API キー）、URL はホストまでにする（読み取りのキーが漏れても、偽の通知を送れないように）.
    */
   def list(f: FormRow, full: Boolean): IO[List[FormTargetDto]] =
     store.targets(f.id).map(_.map(t => if full then dto(t) else masked(dto(t))))
@@ -57,32 +66,52 @@ final class TargetService(store: TargetStore,
       if n >= store.MaxTargets then IO.pure(Left(AppError(ErrorCode.FormTargetTooMany)))
       else
         validate(r).flatMap(_.traverse { v =>
+          val id = UUID.randomUUID()
+          val secret = Option.when(v.kind == TargetKind.Webhook)(Crypto.randomToken(24))
           val row = FormTargetRow(
-            UUID.randomUUID(),
+            id,
             f.id,
             v.name,
             v.kind,
-            v.url,
+            None,
+            v.url.map(sealUrl(id, _)),
             v.address,
-            Option.when(v.kind == TargetKind.Webhook)(newSecret()),
+            secret.map(sealSecret(id, _)),
             v.events,
             v.enabled,
             None,
             Instant.now()
           )
-          store.insert(row).as(dto(row))
+          // 署名の鍵は、作ったときの応答でだけ返す
+          store.insert(row).as(dto(row, secret))
         })
     }
 
-  /** 種類は変えられない（変えるときは作り直す）. */
+  /** 種類は変えられない（変えるときは作り直す）. 伏せた URL のまま送られたら、今の URL のまま. */
   def update(f: FormRow, id: UUID, r: FormTargetReq): Res[FormTargetDto] =
     store.target(f.id, id).flatMap {
       case None => IO.pure(Left(AppError(ErrorCode.FormTargetNotFound)))
       case Some(t) =>
-        validate(r.copy(kind = t.kind)).flatMap(_.flatTraverse(v =>
-          store.update(f.id, id, v) *>
-            store.target(f.id, id).map(_.map(dto).toRight(AppError(ErrorCode.FormTargetNotFound)))
+        val url = (r.url, urlOf(t)) match {
+          case (Some(u), Some(cur)) => Some(sbirds.auth.SecretBox.unmaskUrl(u.trim, cur))
+          case (u, _) => u
+        }
+        validate(r.copy(kind = t.kind, url = url)).flatMap(_.flatTraverse(v =>
+          store.update(f.id, id, v, v.url.map(sealUrl(id, _))) *>
+            store.target(f.id, id).map(_.map(dto(_)).toRight(AppError(ErrorCode.FormTargetNotFound)))
         ))
+    }
+
+  /** Webhook の署名の鍵を作り直す（前の鍵は使えなくなる. 新しい鍵は、この応答でだけ返す）. */
+  def regenerate(f: FormRow, id: UUID): Res[FormTargetDto] =
+    store.target(f.id, id).flatMap {
+      case None => IO.pure(Left(AppError(ErrorCode.FormTargetNotFound)))
+      case Some(t) if t.kind != TargetKind.Webhook =>
+        IO.pure(Left(AppError(ErrorCode.FormTargetInvalid, Some("署名の鍵があるのは Webhook の通知先だけです"))))
+      case Some(t) =>
+        val secret = Crypto.randomToken(24)
+        val enc = sealSecret(id, secret)
+        store.setSecret(f.id, id, enc).as(Right(dto(t.copy(secretEnc = Some(enc)), Some(secret))))
     }
 
   def delete(f: FormRow, id: UUID): Res[Unit] =
@@ -108,8 +137,8 @@ final class TargetService(store: TargetStore,
   private def send(t: FormTargetRow, deliveryId: UUID, payload: Json): IO[(OutboxResult, Option[Int])] =
     t.kind match {
       case TargetKind.ChatHook =>
-        t.url match {
-          case None => IO.pure((OutboxResult.Skip("URL がありません"), None))
+        urlOf(t) match {
+          case None => IO.pure((OutboxResult.Skip("URL がありません（開けない場合は、URL を入れ直してください）"), None))
           case Some(u) =>
             NetGuard.check(u, policy).flatMap {
               case Left(r) => IO.pure((OutboxResult.Skip(r.message), None))
@@ -117,7 +146,7 @@ final class TargetService(store: TargetStore,
             }
         }
       case TargetKind.Webhook =>
-        (t.url, t.secretEnc.flatMap(box.decrypt)) match {
+        (urlOf(t), secretOf(t)) match {
           case (Some(u), Some(sec)) =>
             val body = payload.deepMerge(Json.obj("deliveryId" -> Json.fromString(deliveryId.toString))).noSpaces
             Webhook.post(
@@ -126,7 +155,7 @@ final class TargetService(store: TargetStore,
               "Smohua",
               Webhook.Send(u, FormPayload.event(payload), deliveryId.toString, body, sec)
             )
-          case _ => IO.pure((OutboxResult.Skip("URL か署名の鍵がありません"), None))
+          case _ => IO.pure((OutboxResult.Skip("URL か署名の鍵がありません（開けない場合は、作り直してください）"), None))
         }
       case TargetKind.Mail =>
         (t.address, mailer) match {
@@ -171,14 +200,15 @@ final class TargetService(store: TargetStore,
       }
   }
 
-  private def dto(t: FormTargetRow): FormTargetDto =
+  /** secret は作った・作り直したときだけ渡す. 受信 Webhook の URL は伏せる. */
+  private def dto(t: FormTargetRow, secret: Option[String] = None): FormTargetDto =
     FormTargetDto(
       t.id,
       t.name,
       t.kind,
-      t.url,
+      urlOf(t).map(u => if t.kind == TargetKind.ChatHook then sbirds.auth.SecretBox.maskUrl(u) else u),
       t.address,
-      t.secretEnc.flatMap(box.decrypt),
+      secret,
       t.events,
       t.enabled,
       t.lastError,

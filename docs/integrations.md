@@ -101,6 +101,7 @@ skiwi 側の取り決めは skiwi の `docs/smohua-integration.md`。smohua が 
 
 - 送り先の URL は、登録のときと送るたびに確かめ、内部のアドレス（ループバック・プライベートなど）には送らない（`sbirds.net.NetGuard`。リダイレクトはたどらない）。
   内部の相手に送るときは `NOTIFY_ALLOW_INTERNAL` で許す。stui のホストは自動で許す。
+- 送り先の URL と署名の鍵は `APP_SECRET` の鍵で暗号化して持つ（`form_target.url_enc`・`secret_enc`）。受信 Webhook の URL は鍵を兼ねるので、一覧では伏せて返す（ホストと末尾の 4 文字. 伏せたまま保存すれば今の URL のまま）。
 - 送れなかった理由は通知先の一覧に出す。「試す」で、送信待ちを通さずにその場で送れる（イベント `test`）。
 - 受付の開始・締め切りは、状態を変えたときと、受付期間の始まり・終わり（全ノードが30秒ごとに見比べる）に送る。
 
@@ -110,7 +111,7 @@ skiwi 側の取り決めは skiwi の `docs/smohua-integration.md`。smohua が 
 
 - `X-Smohua-Event`: イベントの名前
 - `X-Smohua-Delivery`: 送信の ID（送り直しても同じ。受け手は重複を捨てるのに使う）
-- `X-Smohua-Signature`: `sha256=` + hex(HMAC-SHA256(署名の鍵, 本文))。署名の鍵は通知先の編集の画面に出る
+- `X-Smohua-Signature`: `sha256=` + hex(HMAC-SHA256(署名の鍵, 本文))。署名の鍵は、作ったときと作り直したとき（`POST /api/forms/{id}/targets/{targetId}/secret`）にだけ画面・応答に出る
 
 本文（`response.created`）:
 
