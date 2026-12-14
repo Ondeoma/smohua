@@ -80,8 +80,36 @@ class StoreSpec extends DbSuite {
       _ <- forms.watchers(f.id).map(ws => assertEquals(ws, Set(a.id, b.id)))
       lb <- forms.list(b.id, all = false, None, 50)
       _ = assert(lb.exists(x => x.id == f.id && x.questionCount == 2 && x.owner.id == a.id))
+      _ = assert(lb.exists(x => x.id == f.id && x.role == FormRole.Editor))
       c <- newUser(users, "ほかの人")
       _ <- forms.list(c.id, all = false, None, 50).map(l => assert(!l.exists(_.id == f.id)))
+      // 回答を見るだけの人: 一覧・知らせには入る。編集できる人と両方に入れた人は、編集できる人だけに入る
+      d <- newUser(users, "見るだけの人")
+      _ <- forms.update(
+        f.id,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        viewerIds = Some(List(c.id, b.id, a.id))
+      )
+      _ <- forms.viewers(f.id).map(vs => assertEquals(vs.map(_.id), List(c.id)))
+      _ <- forms.sharedRole(f.id, c.id).map(assertEquals(_, Some(FormRole.Viewer)))
+      _ <- forms.sharedRole(f.id, b.id).map(assertEquals(_, Some(FormRole.Editor)))
+      _ <- forms.sharedRole(f.id, d.id).map(assertEquals(_, None))
+      _ <- forms.watchers(f.id).map(ws => assertEquals(ws, Set(a.id, b.id, c.id)))
+      _ <- forms.list(c.id, all = false, None, 50).map(l =>
+        assert(l.exists(x => x.id == f.id && x.role == FormRole.Viewer))
+      )
+      // 見るだけの人を編集できる人にすると、見るだけの人からは外れる
+      _ <- forms.update(f.id, None, None, None, None, None, None, None, None, Some(List(b.id, c.id)))
+      _ <- forms.viewers(f.id).map(vs => assertEquals(vs, Nil))
+      _ <- forms.sharedRole(f.id, c.id).map(assertEquals(_, Some(FormRole.Editor)))
       _ <- forms.list(c.id, all = true, Some("新しい題"), 500).map(l => assert(l.exists(_.id == f.id)))
       _ <- forms.delete(f.id).map(assert(_))
       _ <- forms.find(f.id).map(x => assert(x.isEmpty))

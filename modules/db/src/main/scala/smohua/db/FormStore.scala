@@ -94,21 +94,39 @@ final class FormStore(xa: Transactor[IO]) extends TxStore(xa) {
         FormRow
       ].to[List])
 
-  def editors(id: UUID): IO[List[UserBrief]] = tx(
-    sql"""select u.id, u.name, u.avatar_url, false from form_editor e join app_user u on u.id = e.user_id
-          where e.form_id = $id order by u.name""".query[UserBrief].to[List]
+  def editors(id: UUID): IO[List[UserBrief]] = members(EditorTable, id, Fragment.empty)
+
+  /** 回答を見るだけの人（編集できる人にも入っている人は、編集できる人として扱うので除く）. */
+  def viewers(id: UUID): IO[List[UserBrief]] =
+    members(
+      ViewerTable,
+      id,
+      fr"and not exists(select 1 from form_editor x where x.form_id = $id and x.user_id = e.user_id)"
+    )
+
+  private val EditorTable = Fragment.const("form_editor")
+  private val ViewerTable = Fragment.const("form_viewer")
+
+  private def members(table: Fragment, id: UUID, extra: Fragment): IO[List[UserBrief]] = tx(
+    (fr"select u.id, u.name, u.avatar_url, false from" ++ table ++
+      fr"e join app_user u on u.id = e.user_id where e.form_id = $id" ++ extra ++ fr"order by u.name")
+      .query[UserBrief].to[List]
   )
 
-  def isEditor(id: UUID, userId: UUID): IO[Boolean] =
-    tx(sql"select exists(select 1 from form_editor where form_id = $id and user_id = $userId)".query[Boolean].unique)
+  /** 共有された役割（持ち主かどうかは見ない）. 編集できる人なら editor、見るだけの人なら viewer、どちらでもなければ None. */
+  def sharedRole(id: UUID, userId: UUID): IO[Option[String]] =
+    sharedRoles(List(id), userId).map(_.get(id))
 
-  /** ids のうち、userId が編集できる人に入っているフォーム。 */
-  def editableAmong(ids: List[UUID], userId: UUID): IO[Set[UUID]] =
-    if ids.isEmpty then IO.pure(Set.empty)
+  /** ids のうち userId に共有されたフォームと、その役割（編集できる人が優先）. */
+  def sharedRoles(ids: List[UUID], userId: UUID): IO[Map[UUID, String]] =
+    if ids.isEmpty then IO.pure(Map.empty)
     else
-      tx(sql"select form_id from form_editor where form_id = any(${ids.toArray}) and user_id = $userId".query[
-        UUID
-      ].to[List]).map(_.toSet)
+      tx(sql"""select form_id, ${FormRole.Editor} from form_editor where form_id = any(${ids.toArray}) and user_id = $userId
+               union all
+               select form_id, ${FormRole.Viewer} from form_viewer where form_id = any(${ids.toArray}) and user_id = $userId"""
+        .query[(UUID, String)].to[List]).map(_.groupMapReduce(_._1)(_._2)((a, b) =>
+        if FormRole.atLeast(a, b) then a else b
+      ))
 
   /** 回答の数と、最後の回答の日時（まとめて。回答のないフォームは入らない）。 */
   def statsMany(ids: List[UUID]): IO[Map[UUID, (Int, Option[Instant])]] =
@@ -124,25 +142,33 @@ final class FormStore(xa: Transactor[IO]) extends TxStore(xa) {
       Option[Instant]
     )].unique)
 
-  /** 自分が持ち主か編集できるフォーム（all なら全部。管理者用）。q は題名で絞る。 */
+  /** 自分が持ち主か、共有された（編集できる・見るだけの）フォーム（all なら全部。管理者用）。q は題名で絞る。role は自分の役割（共有されていなければ owner）。 */
   def list(userId: UUID, all: Boolean, q: Option[String], limit: Int): IO[List[FormSummaryDto]] = tx {
     val where = List(
       Some(fr"f.deleted_at is null"),
       Option.when(!all)(
-        fr"(f.owner_id = $userId or exists(select 1 from form_editor e where e.form_id = f.id and e.user_id = $userId))"
+        fr"""(f.owner_id = $userId or exists(select 1 from form_editor e where e.form_id = f.id and e.user_id = $userId)
+              or exists(select 1 from form_viewer v where v.form_id = f.id and v.user_id = $userId))"""
       ),
       q.map(_.trim).filter(_.nonEmpty).map(s => fr"f.title ilike ${Sql.containing(s)}")
     ).flatten
     (fr"""select f.id, f.title, f.status, f.access, jsonb_array_length(f.questions),
                  (select count(*)::int from form_response r where r.form_id = f.id),
                  (select max(r.created_at) from form_response r where r.form_id = f.id),
-                 u.id, u.name, u.avatar_url, false, f.updated_at
+                 u.id, u.name, u.avatar_url, false, f.updated_at,
+                 case when f.owner_id = $userId then ${FormRole.Owner}
+                      when exists(select 1 from form_editor e where e.form_id = f.id and e.user_id = $userId) then ${FormRole.Editor}
+                      when exists(select 1 from form_viewer v where v.form_id = f.id and v.user_id = $userId) then ${FormRole.Viewer}
+                      else ${FormRole.Owner} end
           from form f join app_user u on u.id = f.owner_id""" ++ Sql.whereAnd(where) ++
       fr"order by f.updated_at desc limit $limit")
       .query[FormSummaryDto].to[List]
   }
 
-  /** 指定した項目だけを変える。editorIds は置き換え（持ち主・無効なユーザーは入れない）。 */
+  /**
+   * 指定した項目だけを変える。editorIds・viewerIds は置き換え（持ち主・無効なユーザーは入れない）。
+   * 両方に入る人は、編集できる人だけに入れる（見るだけの人からは外す）。
+   */
   def update(id: UUID,
              title: Option[String],
              description: Option[String],
@@ -154,7 +180,8 @@ final class FormStore(xa: Transactor[IO]) extends TxStore(xa) {
              notice: Option[FormNotifyDto],
              editorIds: Option[List[UUID]],
              schedule: Option[FormScheduleDto] = None,
-             appearance: Option[FormAppearanceDto] = None): IO[Option[FormRow]] = tx {
+             appearance: Option[FormAppearanceDto] = None,
+             viewerIds: Option[List[UUID]] = None): IO[Option[FormRow]] = tx {
     val sets = List(
       title.map(v => fr"title = $v"),
       description.map(v => fr"description = $v"),
@@ -170,20 +197,27 @@ final class FormStore(xa: Transactor[IO]) extends TxStore(xa) {
     ).flatten
     for {
       n <- (fr"update form" ++ Sql.set(sets) ++ fr"where id = $id and deleted_at is null").update.run
-      // 新しく加える共同編集者は、IdP で止めた人を除く（すでに加えてある人は、止めていても残す）
-      _ <- editorIds.filter(_ => n > 0).traverse_(ids =>
-        sql"select user_id from form_editor where form_id = $id".query[UUID].to[List].flatMap(before =>
-          sql"delete from form_editor where form_id = $id".update.run *>
-            sql"""insert into form_editor (form_id, user_id)
-                       select $id, u.id from app_user u join form f on f.id = $id
-                       where u.id = any(${ids.distinct.toArray}) and not u.disabled
-                         and (u.idp_revoked_at is null or u.id = any(${before.toArray})) and u.id <> f.owner_id""".update.run
-        )
-      )
+      _ <- editorIds.filter(_ => n > 0).traverse_(replaceMembers(EditorTable, id, _))
+      _ <- viewerIds.filter(_ => n > 0).traverse_(replaceMembers(ViewerTable, id, _))
+      // 編集できる人に入った人は、見るだけの人から外す
+      _ <- (if n > 0 && (editorIds.isDefined || viewerIds.isDefined) then
+              sql"""delete from form_viewer v where v.form_id = $id
+                     and exists(select 1 from form_editor e where e.form_id = $id and e.user_id = v.user_id)""".update.run.void
+            else ().pure[ConnectionIO])
       _ <- if n > 0 then event(id, "form.updated") else ().pure[ConnectionIO]
       f <- findC(id)
     } yield f
   }
+
+  /** 共有の表（form_editor・form_viewer）を ids に置き換える. 新しく加える人は、IdP で止めた人を除く（すでに加えてある人は、止めていても残す）. */
+  private def replaceMembers(table: Fragment, id: UUID, ids: List[UUID]): ConnectionIO[Unit] =
+    (fr"select user_id from" ++ table ++ fr"where form_id = $id").query[UUID].to[List].flatMap(before =>
+      (fr"delete from" ++ table ++ fr"where form_id = $id").update.run *>
+        (fr"insert into" ++ table ++ fr"""(form_id, user_id)
+               select $id, u.id from app_user u join form f on f.id = $id
+               where u.id = any(${ids.distinct.toArray}) and not u.disabled
+                 and (u.idp_revoked_at is null or u.id = any(${before.toArray})) and u.id <> f.owner_id""").update.run
+    ).void
 
   /**
    * いま回答を受け付けているか（状態が受付中で、受付期間の中）を見比べ、前と変わったフォームの行と新しい値を返す（受付の開始・締め切りの知らせ）。
@@ -303,7 +337,7 @@ final class FormStore(xa: Transactor[IO]) extends TxStore(xa) {
     tx(sql"""select id, form_id, kind from form_event where id > $last or id = any(${gaps.toArray})
              order by id limit 1000""".query[(Long, UUID, String)].to[List])
 
-  /** そのフォームの変更を受け取る人（持ち主と編集できる人）。 */
+  /** そのフォームの変更・回答の知らせを受け取る人（持ち主・編集できる人・回答を見るだけの人）。 */
   def watchers(formId: UUID): IO[Set[UUID]] = watchersOf(List(formId)).map(_.getOrElse(formId, Set.empty))
 
   /** いくつかのフォームの、変更を受け取る人（まとめて読む）。 */
@@ -311,7 +345,8 @@ final class FormStore(xa: Transactor[IO]) extends TxStore(xa) {
     if formIds.isEmpty then IO.pure(Map.empty)
     else
       tx(sql"""select id, owner_id from form where id = any(${formIds.toArray})
-                  union select form_id, user_id from form_editor where form_id = any(${formIds.toArray})""".query[(
+                  union select form_id, user_id from form_editor where form_id = any(${formIds.toArray})
+                  union select form_id, user_id from form_viewer where form_id = any(${formIds.toArray})""".query[(
         UUID,
         UUID
       )].to[List])

@@ -252,7 +252,7 @@ final class McpRoutes(api: HttpRoutes[IO], sessions: SessionAuth, publicUrl: Str
     },
     Tool(
       "list_api_endpoints",
-      "REST API の一覧。専用のツールがない操作（回答の削除・通知の設定・編集できる人の変更など）は call_api で行える。",
+      "REST API の一覧。専用のツールがない操作（回答の削除・通知の設定・共有（編集できる人・回答を見るだけの人）の変更など）は call_api で行える。",
       schema(Nil),
       readOnly = true
     ) {

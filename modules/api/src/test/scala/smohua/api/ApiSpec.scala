@@ -491,6 +491,100 @@ class ApiSpec extends DbSuite {
     } yield ()
   }
 
+  withDb("回答を見るだけの人: 回答・集計・CSV は見られるが、変えられない・消せない・共有を変えられない") { xa =>
+    for {
+      e <- env(xa)
+      owner <- newUser(e.users, "持ち主"); editor <- newUser(e.users, "編集者"); viewer <- newUser(e.users, "見るだけ")
+      other <- newUser(e.users, "他人")
+      ko <- key(e, owner); ke <- key(e, editor); kv <- key(e, viewer)
+      c <-
+        call(e, Method.POST, "/api/forms", Some(ko), Some(Json.obj("title" -> "名簿".asJson, "questions" -> questions)))
+      fid = id(c._2)
+      _ <- call(
+        e,
+        Method.PATCH,
+        s"/api/forms/$fid",
+        Some(ko),
+        Some(Json.obj(
+          "status" -> "open".asJson,
+          "editorIds" -> List(editor.id).asJson,
+          "viewerIds" -> List(viewer.id).asJson
+        ))
+      ).map(r => assertEquals(r._1, Status.Ok, r._2.noSpaces))
+      _ <- call(
+        e,
+        Method.POST,
+        s"/api/public/forms/$fid/responses",
+        Some(ko),
+        Some(Json.obj("answers" -> Json.obj("name" -> "一番目".asJson)))
+      ).map(r => assertEquals(r._1, Status.Created))
+      // 見られる: フォーム（役割は viewer・変えられない）・回答の一覧・集計・CSV・一覧・lookup
+      g <- call(e, Method.GET, s"/api/forms/$fid", Some(kv))
+      _ = assertEquals(
+        (g._1, g._2.hcursor.get[String]("role"), g._2.hcursor.get[Boolean]("canEdit")),
+        (Status.Ok, Right(FormRole.Viewer), Right(false))
+      )
+      _ <- call(e, Method.GET, s"/api/forms/$fid", Some(ko)).map(r =>
+        assertEquals(
+          r._2.as[FormDto].map(f => (f.role, f.canEdit, f.editors.map(_.id), f.viewers.map(_.id))),
+          Right((FormRole.Owner, true, List(editor.id), List(viewer.id)))
+        )
+      )
+      rs <- call(e, Method.GET, s"/api/forms/$fid/responses", Some(kv))
+      _ = assertEquals((rs._1, rs._2.hcursor.get[Int]("total")), (Status.Ok, Right(1)))
+      rid = rs._2.hcursor.downField("responses").downArray.get[String]("id").getOrElse(fail("回答がありません"))
+      _ <- call(e, Method.GET, s"/api/forms/$fid/summary", Some(kv)).map(r => assertEquals(r._1, Status.Ok))
+      csv <- e.app.run(Request[IO](Method.GET, Uri.unsafeFromString(s"/api/forms/$fid/responses.csv"))
+        .putHeaders(Authorization(Credentials.Token(AuthScheme.Bearer, kv))))
+      _ = assertEquals(csv.status, Status.Ok)
+      _ <- csv.body.compile.to(Array).map(b => assert(new String(b, "UTF-8").contains("一番目")))
+      _ <- call(e, Method.GET, "/api/forms", Some(kv)).map(r =>
+        assertEquals(
+          r._2.as[List[FormSummaryDto]].map(_.find(_.id.toString == fid).map(_.role)),
+          Right(Some(FormRole.Viewer))
+        )
+      )
+      _ <- call(e, Method.POST, "/api/forms/lookup", Some(kv), Some(Json.obj("ids" -> List(fid).asJson)))
+        .map(r => assertEquals(r._2.hcursor.downField("forms").as[List[Json]].map(_.map(id)), Right(List(fid))))
+      // 変えられない: 質問・公開の範囲・見た目・状態・共有。複製・通知先も不可
+      _ <- List(
+        Json.obj("title" -> "書き換え".asJson),
+        Json.obj("questions" -> Json.arr()),
+        Json.obj("access" -> "anyone".asJson),
+        Json.obj("appearance" -> FormAppearanceDto(css = "body { display: none }").asJson),
+        Json.obj("status" -> "closed".asJson),
+        Json.obj("viewerIds" -> List(viewer.id, other.id).asJson),
+        Json.obj("editorIds" -> List(viewer.id).asJson)
+      ).traverse_(b =>
+        call(e, Method.PATCH, s"/api/forms/$fid", Some(kv), Some(b)).map(r =>
+          assertEquals((r._1, r._2.hcursor.get[String]("code")), (Status.Forbidden, Right("SMOHUA-2017")), b.noSpaces)
+        )
+      )
+      _ <- call(e, Method.POST, s"/api/forms/$fid/duplicate", Some(kv)).map(r => assertEquals(r._1, Status.Forbidden))
+      _ <- call(e, Method.GET, s"/api/forms/$fid/targets", Some(kv)).map(r => assertEquals(r._1, Status.Forbidden))
+      // 消せない: 回答・フォーム
+      _ <- call(e, Method.DELETE, s"/api/forms/$fid/responses/$rid", Some(kv)).map(r =>
+        assertEquals(r._1, Status.Forbidden)
+      )
+      _ <- call(e, Method.DELETE, s"/api/forms/$fid", Some(kv)).map(r => assertEquals(r._1, Status.Forbidden))
+      f <- e.forms.find(UUID.fromString(fid)).map(_.getOrElse(fail("フォームが消えた")))
+      _ = assertEquals((f.title, f.access, f.status, f.questions.size), ("名簿", FormAccess.Login, FormStatus.Open, 2))
+      _ <- call(e, Method.GET, s"/api/forms/$fid/responses", Some(ko)).map(r =>
+        assertEquals(r._2.hcursor.get[Int]("total"), Right(1))
+      )
+      _ <- e.forms.viewers(UUID.fromString(fid)).map(vs => assertEquals(vs.map(_.id), List(viewer.id)))
+      _ <- e.forms.editors(UUID.fromString(fid)).map(es => assertEquals(es.map(_.id), List(editor.id)))
+      // 編集できる人も、見るだけの人は変えられない（共有は持ち主と管理者だけ）
+      _ <- call(e, Method.PATCH, s"/api/forms/$fid", Some(ke), Some(Json.obj("viewerIds" -> List(other.id).asJson)))
+        .map(r => assertEquals(r._2.hcursor.get[String]("code"), Right("SMOHUA-2010")))
+      // 持ち主が外すと、見られなくなる
+      _ <- call(e, Method.PATCH, s"/api/forms/$fid", Some(ko), Some(Json.obj("viewerIds" -> List.empty[UUID].asJson)))
+        .map(r => assertEquals(r._1, Status.Ok))
+      _ <- call(e, Method.GET, s"/api/forms/$fid/responses", Some(kv)).map(r => assertEquals(r._1, Status.NotFound))
+      _ <- drain(e)
+    } yield ()
+  }
+
   withDb("MCP: ツールの一覧・フォームの作成から回答の取得まで") { xa =>
     def rpc(e: Env, k: String, method: String, params: Json = Json.obj()): IO[Json] =
       call(

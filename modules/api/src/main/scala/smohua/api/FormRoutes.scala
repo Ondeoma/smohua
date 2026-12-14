@@ -13,7 +13,7 @@ import smohua.shared.*
 
 import java.util.UUID
 
-/** フォーム・回答・集計・CSV、回答する側の API、画面内の通知。 */
+/** フォーム・回答・集計・CSV、回答する側の API、画面内の通知。権限の判定は FormService.access（FormAction）で行う。 */
 final class FormRoutes(forms: FormStore, svc: FormService, val sessions: SessionAuth) extends RouteSupport {
 
   val routes: HttpRoutes[IO] = HttpRoutes.of[IO] {
@@ -44,7 +44,7 @@ final class FormRoutes(forms: FormStore, svc: FormService, val sessions: Session
         all = s.canAdmin && param(req, "all").contains("true"),
         param(req, "q"),
         intParam(req, "limit", 200, 500)
-      ).flatMap(Ok(_))
+      ).map(fs => if s.canAdmin then fs.map(_.copy(role = FormRole.Owner)) else fs).flatMap(Ok(_))
     )
 
   private def postForms(req: Request[IO]): IO[Response[IO]] =
@@ -122,7 +122,7 @@ final class FormRoutes(forms: FormStore, svc: FormService, val sessions: Session
       }
     )
 
-  /** フォームを見られることを確認してから処理する。 */
+  /** フォームを見られること（見るだけの人も可）を確認してから処理する。 */
   private def withForm(req: Request[IO], id: UUID)(f: (AuthSession, FormRow) => IO[Response[IO]]): IO[Response[IO]] =
     authed(req)(s => respond(svc.access(s, id))(row => f(s, row)))
 

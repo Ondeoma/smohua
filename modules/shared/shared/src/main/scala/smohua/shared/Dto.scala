@@ -100,6 +100,29 @@ object FormStatus {
   }
 }
 
+/**
+ * フォームに対する自分の役割. owner（持ち主か管理者）・editor（編集できる人）・viewer（回答を見るだけの人）.
+ * 何ができるかは smohua.core.FormAction で決める（ここは名前と強さの順だけ）.
+ */
+object FormRole {
+  val Owner = "owner"
+  val Editor = "editor"
+  val Viewer = "viewer"
+  def rank(r: String): Int = r match {
+    case Owner => 3
+    case Editor => 2
+    case Viewer => 1
+    case _ => 0
+  }
+  def atLeast(r: String, min: String): Boolean = rank(r) >= rank(min)
+  def label(r: String): String = r match {
+    case Owner => "持ち主"
+    case Editor => "編集できる人"
+    case Viewer => "回答を見るだけ"
+    case _ => r
+  }
+}
+
 /** だれが回答できるか. anyone（URL を知っている人. ログイン不要）・login（ログインした人）. */
 object FormAccess {
   val Anyone = "anyone"
@@ -176,7 +199,7 @@ object QuestionDto {
 }
 
 /**
- * 回答が届いたときの知らせ方（フォームの持ち主と編集できる人へ）. inApp は画面内とプッシュ通知、mail はメール（SMTP. skereru など）、
+ * 回答が届いたときの知らせ方（フォームの持ち主と共有した人へ）. inApp は画面内とプッシュ通知、mail はメール（SMTP. skereru など）、
  * stui は stui（本人が連携しているとき. stuiChannel があればそのチャンネルへ、なければボットからの DM）.
  * statusEvents は、受付の開始・締め切りも同じ方法で知らせるか. receipt は、回答した人に回答の控えをメールで送るか
  * （ログインして回答した人はそのアドレス、匿名のフォームは「メールアドレス」の質問の答え）.
@@ -325,7 +348,9 @@ final case class FormDto(id: UUID,
                          lastResponseAt: Option[Timestamp],
                          createdAt: Timestamp,
                          updatedAt: Timestamp,
-                         canEdit: Boolean)
+                         canEdit: Boolean,
+                         viewers: List[UserBrief] = Nil,
+                         role: String = FormRole.Owner)
   derives Encoder.AsObject, Decoder
 
 /** 一覧の1行. */
@@ -337,7 +362,8 @@ final case class FormSummaryDto(id: UUID,
                                 responseCount: Int,
                                 lastResponseAt: Option[Timestamp],
                                 owner: UserBrief,
-                                updatedAt: Timestamp) derives Encoder.AsObject, Decoder
+                                updatedAt: Timestamp,
+                                role: String = FormRole.Owner) derives Encoder.AsObject, Decoder
 
 final case class CreateFormReq(title: String,
                                description: Option[String] = None,
@@ -355,7 +381,8 @@ final case class UpdateFormReq(title: Option[String] = None,
                                notice: Option[FormNotifyDto] = None,
                                editorIds: Option[List[UUID]] = None,
                                schedule: Option[FormScheduleDto] = None,
-                               appearance: Option[FormAppearanceDto] = None)
+                               appearance: Option[FormAppearanceDto] = None,
+                               viewerIds: Option[List[UUID]] = None)
   derives Encoder.AsObject, Decoder
 
 /** 回答する人に見せるフォーム（持ち主・通知の設定などは出さない）. answered は「1人1回」のフォームに回答済みか. phase は FormPhase. */

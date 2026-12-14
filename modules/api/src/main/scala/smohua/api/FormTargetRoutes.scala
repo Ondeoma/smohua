@@ -5,7 +5,7 @@ import io.circe.Json
 import io.circe.syntax.*
 import org.http4s.*
 import org.http4s.circe.CirceEntityCodec.*
-import smohua.core.AuthSession
+import smohua.core.{AuthSession, FormAction}
 import smohua.db.*
 import smohua.shared.*
 
@@ -82,7 +82,9 @@ final class FormTargetRoutes(svc: FormService,
 
   private def owned(req: Request[IO], id: UUID, write: Boolean)(
     f: (AuthSession, FormRow) => IO[Response[IO]]): IO[Response[IO]] =
-    authed(req)(s => respond(svc.ownerAccess(s, id, write))(row => f(s, row)))
+    authed(req)(s =>
+      respond(svc.access(s, id, if write then FormAction.EditTargets else FormAction.ViewTargets))(row => f(s, row))
+    )
 
   /** 監査ログには送り先のホストかアドレスを残す（受信 Webhook の URL は鍵を兼ねるので、URL そのものは残さない）. */
   private def audit(s: AuthSession, action: String, f: FormRow, t: FormTargetDto): IO[Unit] =

@@ -5,7 +5,7 @@ import smohua.shared.*
 
 import scala.scalajs.concurrent.JSExecutionContext.Implicits.queue
 
-// フォームの一覧（自分が持ち主か、編集できるもの）. ここから新しいフォームを作る.
+// フォームの一覧（自分が持ち主か、共有された（編集できる・回答を見るだけの）もの）. ここから新しいフォームを作る.
 case class State(q: RV[String], all: RV[Boolean], forms: AsyncState[List[FormSummaryDto]])
 
 def initState() = {
@@ -27,7 +27,10 @@ def create(): Unit = Dialog.prompt("新しいフォームの題名", "無題の�
   Toasts.report(Api.createForm(t))(f => Router.go(Paths.form(f.id)))
 }
 
-def open(f: FormSummaryDto): Unit = Router.go(if (f.responseCount > 0) Paths.responses(f.id) else Paths.form(f.id))
+// 回答を見るだけの人は、いつも回答の一覧を開く
+def link(f: FormSummaryDto): String = if (f.responseCount > 0 || viewOnly(f)) Paths.responses(f.id) else Paths.form(f.id)
+def open(f: FormSummaryDto): Unit = Router.go(link(f))
+def viewOnly(f: FormSummaryDto): Boolean = f.role == FormRole.Viewer
 
 def empty(s: State) = s.forms.data.mapC(_.exists(_.isEmpty))
 def list(s: State) = s.forms.data.mapC(_.getOrElse(Nil))
@@ -50,11 +53,12 @@ def mine(f: FormSummaryDto): Boolean = Store.myId.contains(f.owner.id)
       <p>フォームはまだありません。「新しいフォーム」から、アンケートや申し込みのフォームを作れます。</p>
     </div>
     <div class="cards">
-      <a v-for="f in list(s)" :key="f.id" class="card form" :href="Paths.form(f.id)" @click.prevent="open(f)">
+      <a v-for="f in list(s)" :key="f.id" class="card form" :href="link(f)" @click.prevent="open(f)">
         <div class="row">
           <b class="grow name">{{ f.title }}</b>
           <span :class='"badge st-" + f.status'>{{ FormStatus.label(f.status) }}</span>
         </div>
+        <div v-if="viewOnly(f)" class="muted small">{{ FormRole.label(FormRole.Viewer) }}（回答の一覧・集計・CSV だけ）</div>
         <div class="count"><span class="num">{{ f.responseCount }}</span> 件の回答</div>
         <div class="muted small">{{ f.lastResponseAt.map(t => "最後の回答 " + Fmt.ago(t)).getOrElse("まだ回答はありません") }}・質問 {{ f.questionCount }} 個</div>
         <div class="row muted small foot">

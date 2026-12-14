@@ -150,4 +150,29 @@ class FormsSpec extends munit.FunSuite {
       assert(!sbirds.shared.SafePath.isLocal(p), p)
     )
   }
+
+  test("権限: 見るだけの人は見るだけ・編集できる人は共有と削除ができない・参照専用のキーは変えられない") {
+    import FormAction.*
+    def ok(role: Option[String], a: FormAction, write: Boolean = true) = FormAction.check(role, write, a)
+    // 共有されていない人には存在を見せない
+    assertEquals(ok(None, View), Left(ErrorCode.FormNotFound))
+    // 見るだけの人
+    val v = Some(FormRole.Viewer)
+    assertEquals(ok(v, View), Right(()))
+    List(Edit, DeleteResponse).foreach(a => assertEquals(ok(v, a), Left(ErrorCode.FormViewOnly), a.toString))
+    assertEquals(ok(v, Share), Left(ErrorCode.FormEditorsOwnerOnly))
+    assertEquals(ok(v, Delete), Left(ErrorCode.FormDeleteNotOwner))
+    assertEquals(ok(v, ViewTargets), Left(ErrorCode.FormTargetOwnerOnly))
+    // 編集できる人
+    val e = Some(FormRole.Editor)
+    List(View, Edit, DeleteResponse).foreach(a => assertEquals(ok(e, a), Right(()), a.toString))
+    List(Share, ChangeChannel, Delete, ViewTargets, EditTargets).foreach(a => assert(ok(e, a).isLeft, a.toString))
+    // 持ち主（管理者）は全部
+    FormAction.values.foreach(a => assertEquals(ok(Some(FormRole.Owner), a), Right(()), a.toString))
+    // 参照専用のキーは、持ち主でも変えられない（見るのはよい）
+    assertEquals(ok(Some(FormRole.Owner), Edit, write = false), Left(ErrorCode.ApiKeyReadOnly))
+    assertEquals(ok(Some(FormRole.Owner), View, write = false), Right(()))
+    // 知らない役割は見るだけ以下
+    assertEquals(ok(Some("guest"), View), Left(ErrorCode.FormNotFound))
+  }
 }

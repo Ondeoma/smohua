@@ -24,31 +24,35 @@ final class FormService(forms: FormStore, notifier: NotifyService, activity: Act
   /** 持ち主か管理者か. */
   private def isOwner(s: AuthSession, f: FormRow): Boolean = f.ownerId == s.user.id || s.canAdmin
 
-  /** 持ち主・編集できる人・管理者だけが見られる（それ以外には存在を見せない）。write は変更（参照専用のキーは不可）。 */
-  def access(s: AuthSession, id: UUID, write: Boolean = false): Res[FormRow] =
+  /** 自分の役割（持ち主・管理者は owner。共有されていなければ None）. */
+  def role(s: AuthSession, f: FormRow): IO[Option[String]] =
+    if isOwner(s, f) then IO.pure(Some(FormRole.Owner)) else forms.sharedRole(f.id, s.user.id)
+
+  /**
+   * フォームを読み、操作 a をしてよいかを確かめる（判定は FormAction.check）. 役割も返す.
+   * 共有されていない人には存在を見せない（404）.
+   */
+  def authorize(s: AuthSession, id: UUID, a: FormAction): Res[(FormRow, String)] =
     forms.find(id).flatMap {
       case None => IO.pure(Left(NotFound))
       case Some(f) =>
-        visible(s, f).map {
-          case false => Left(NotFound)
-          case true if write && !s.canWrite => Left(AppError(ErrorCode.ApiKeyReadOnly))
-          case true => Right(f)
-        }
+        role(s, f).map(r =>
+          FormAction.check(r, s.canWrite, a).left.map(AppError(_)).map(_ => (f, r.getOrElse(FormRole.Viewer)))
+        )
     }
 
-  /** 持ち主と管理者だけ（通知先。回答の中身をフォームの外へ送る先と、その鍵を扱うため）。 */
-  def ownerAccess(s: AuthSession, id: UUID, write: Boolean = false): Res[FormRow] =
-    access(s, id, write).map(_.flatMap(f =>
-      Either.cond(isOwner(s, f), f, AppError(ErrorCode.FormTargetOwnerOnly))
-    ))
+  /** フォームを読み、操作 a をしてよいかを確かめる（既定は見るだけ）. */
+  def access(s: AuthSession, id: UUID, a: FormAction = FormAction.View): Res[FormRow] =
+    authorize(s, id, a).map(_.map(_._1))
 
-  /** 持ち主・管理者・編集できる人か。 */
-  private def visible(s: AuthSession, f: FormRow): IO[Boolean] =
-    if isOwner(s, f) then IO.pure(true) else forms.isEditor(f.id, s.user.id)
+  /** 役割 r で操作 a ができなければ、そのエラー（項目ごとの確かめ）. */
+  private def need(r: String, a: FormAction): Either[AppError, Unit] =
+    Either.cond(a.allows(r), (), AppError(a.denied))
 
   def dto(s: AuthSession, f: FormRow): IO[FormDto] =
-    (forms.editors(f.id), forms.stats(f.id), forms.briefs(List(f.ownerId))).mapN {
-      (es, st, owner) =>
+    (forms.editors(f.id), forms.viewers(f.id), forms.stats(f.id), forms.briefs(List(f.ownerId)), role(s, f)).mapN {
+      (es, vs, st, owner, r) =>
+        val mine = r.getOrElse(FormRole.Viewer)
         FormDto(
           f.id,
           f.title,
@@ -67,7 +71,9 @@ final class FormService(forms: FormStore, notifier: NotifyService, activity: Act
           st._2,
           f.createdAt,
           f.updatedAt,
-          canEdit = s.canWrite
+          canEdit = s.canWrite && FormAction.Edit.allows(mine),
+          viewers = vs,
+          role = mine
         )
     }
 
@@ -94,9 +100,9 @@ final class FormService(forms: FormStore, notifier: NotifyService, activity: Act
     }
 
   def update(s: AuthSession, id: UUID, r: UpdateFormReq): Res[FormDto] =
-    access(s, id, write = true).flatMap {
+    authorize(s, id, FormAction.Edit).flatMap {
       case Left(f) => IO.pure(Left(f))
-      case Right(f) =>
+      case Right((f, role)) =>
         val status = r.status.getOrElse(f.status)
         val acc = r.access.getOrElse(f.access)
         def invalid(m: String) = AppError(ErrorCode.FormInvalid, m)
@@ -131,18 +137,12 @@ final class FormService(forms: FormStore, notifier: NotifyService, activity: Act
               AppError(ErrorCode.FormOneResponseNeedsLogin)
             )
             _ <- Either.cond(r.editorIds.forall(_.size <= 50), (), AppError(ErrorCode.FormTooManyEditors))
-            _ <-
-              Either.cond(
-                r.editorIds.isEmpty || isOwner(s, f),
-                (),
-                AppError(ErrorCode.FormEditorsOwnerOnly)
-              )
+            _ <- Either.cond(r.viewerIds.forall(_.size <= 50), (), AppError(ErrorCode.FormTooManyViewers))
+            _ <- if r.editorIds.isEmpty && r.viewerIds.isEmpty then Right(()) else need(role, FormAction.Share)
             // チャンネルへの知らせは持ち主の stui の連携で送るので、送り先は持ち主（と管理者）だけが決める
-            _ <- Either.cond(
-              r.notice.forall(n => channel(n) == channel(f.notice)) || isOwner(s, f),
-              (),
-              AppError(ErrorCode.FormChannelOwnerOnly)
-            )
+            _ <-
+              if r.notice.forall(n => channel(n) == channel(f.notice)) then Right(())
+              else need(role, FormAction.ChangeChannel)
           } yield (title, qs, sch, look)
         checked match {
           case Left(e) => IO.pure(Left(e))
@@ -159,7 +159,8 @@ final class FormService(forms: FormStore, notifier: NotifyService, activity: Act
               r.notice.map(n => n.copy(stuiChannel = channel(n))),
               r.editorIds,
               sch,
-              look
+              look,
+              r.viewerIds
             ).flatMap {
               case None => IO.pure(Left(NotFound))
               case Some(g) =>
@@ -184,9 +185,8 @@ final class FormService(forms: FormStore, notifier: NotifyService, activity: Act
   private def channel(n: FormNotifyDto): String = n.stuiChannel.trim.take(100)
 
   def delete(s: AuthSession, id: UUID): Res[Unit] =
-    access(s, id, write = true).flatMap {
+    access(s, id, FormAction.Delete).flatMap {
       case Left(f) => IO.pure(Left(f))
-      case Right(f) if !isOwner(s, f) => IO.pure(Left(AppError(ErrorCode.FormDeleteNotOwner)))
       case Right(f) =>
         forms.delete(id) *> activity.audit(
           Some(s.user.id),
@@ -199,7 +199,7 @@ final class FormService(forms: FormStore, notifier: NotifyService, activity: Act
 
   /** 質問と設定を写した新しいフォーム（下書き。回答は写さない）。 */
   def duplicate(s: AuthSession, id: UUID): Res[FormDto] =
-    access(s, id, write = true).flatMap {
+    access(s, id, FormAction.Edit).flatMap {
       case Left(f) => IO.pure(Left(f))
       case Right(f) =>
         forms.create(s.user.id, (f.title + " のコピー").take(200), f.description, f.questions).flatMap(n =>
@@ -222,12 +222,12 @@ final class FormService(forms: FormStore, notifier: NotifyService, activity: Act
 
   // ---------------------------------------------------------------- 回答する側
 
-  /** 回答する人に見せるフォーム。下書きは、編集できる人だけが見られる（プレビュー）。 */
+  /** 回答する人に見せるフォーム。下書きは、共有された人（見るだけの人も）が見られる（プレビュー）。 */
   def public(s: Option[AuthSession], id: UUID): Res[PublicFormDto] =
     forms.find(id).flatMap {
       case None => IO.pure(Left(NotFound))
       case Some(f) =>
-        val editor = s.fold(IO.pure(false))(visible(_, f))
+        val editor = s.fold(IO.pure(false))(x => role(x, f).map(_.isDefined))
         val done = s.filter(_ => f.oneResponse).fold(IO.pure(false))(x => forms.answered(id, x.user.id))
         (editor, done).mapN {
           (ed, answered) =>
@@ -334,7 +334,7 @@ final class FormService(forms: FormStore, notifier: NotifyService, activity: Act
   }
 
   def deleteResponse(s: AuthSession, id: UUID, responseId: UUID): Res[Unit] =
-    access(s, id, write = true).flatMap {
+    access(s, id, FormAction.DeleteResponse).flatMap {
       case Left(f) => IO.pure(Left(f))
       case Right(_) =>
         forms.deleteResponse(id, responseId).flatMap {
@@ -354,8 +354,8 @@ final class FormService(forms: FormStore, notifier: NotifyService, activity: Act
     val wanted = ids.distinct
     for {
       found <- forms.findMany(wanted)
-      edits <- if s.canAdmin then IO.pure(Set.empty[UUID]) else forms.editableAmong(found.map(_.id), s.user.id)
-      seen = found.filter(f => isOwner(s, f) || edits.contains(f.id))
+      shared <- if s.canAdmin then IO.pure(Map.empty[UUID, String]) else forms.sharedRoles(found.map(_.id), s.user.id)
+      seen = found.filter(f => isOwner(s, f) || shared.contains(f.id))
       stats <- forms.statsMany(seen.map(_.id))
       byId = seen.map(f => f.id -> f).toMap
     } yield wanted.flatMap(byId.get).map { f =>

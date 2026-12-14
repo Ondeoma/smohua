@@ -10,7 +10,7 @@ import smohua.core.ErrorCode
 import java.util.UUID
 import scala.concurrent.duration.*
 
-/** 画面に知らせる出来事（フォームの変更・回答、ユーザーへの通知）。watchers はそのフォームの持ち主と編集できる人。 */
+/** 画面に知らせる出来事（フォームの変更・回答、ユーザーへの通知）。watchers はそのフォームの持ち主と共有した人（編集できる人・回答を見るだけの人）。 */
 enum FeedItem {
   case Changed(
     formId: UUID,

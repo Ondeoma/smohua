@@ -30,6 +30,9 @@ def periodNote(props: Props): String = {
   else sc.until.map(u => s"${Fmt.dateTime(u)} まで").getOrElse("")
 }
 
+/** 回答を見るだけの人か（設定のタブを出さない）. */
+def viewOnly(props: Props): Boolean = props.form.role == FormRole.Viewer
+
 def tabCls(props: Props, t: String): String = if (props.tab == t) "active" else ""
 def base(props: Props): String = Paths.form(props.form.id)
 </script>
@@ -40,6 +43,7 @@ def base(props: Props): String = Paths.form(props.form.id)
       <h1 class="grow title">{{ props.form.title }}</h1>
       <span v-if="periodNote(props).nonEmpty" class="muted small">{{ periodNote(props) }}</span>
       <span :class='"badge st-" + props.form.status'>{{ FormStatus.label(props.form.status) }}</span>
+      <span v-if="viewOnly(props)" class="badge" title="回答の一覧・集計・CSV だけが見られます">{{ FormRole.label(FormRole.Viewer) }}</span>
       <button v-if="props.form.canEdit && props.form.status != FormStatus.Open" class="primary" @click="setStatus(props, FormStatus.Open)">{{ if (props.form.status == FormStatus.Closed) "受付を再開する" else "公開する" }}</button>
       <button v-if="props.form.canEdit && props.form.status == FormStatus.Open" @click="close(props)">締め切る</button>
     </div>
@@ -52,7 +56,7 @@ def base(props: Props): String = Paths.form(props.form.id)
     <nav class="tabs">
       <a :href="base(props)" :class='tabCls(props, "edit")' @click.prevent="Router.go(base(props))">質問</a>
       <a :href='base(props) + "/responses"' :class='tabCls(props, "responses")' @click.prevent='Router.go(base(props) + "/responses")'>回答（{{ props.form.responseCount }}）</a>
-      <a :href='base(props) + "/settings"' :class='tabCls(props, "settings")' @click.prevent='Router.go(base(props) + "/settings")'>設定</a>
+      <a v-if="!viewOnly(props)" :href='base(props) + "/settings"' :class='tabCls(props, "settings")' @click.prevent='Router.go(base(props) + "/settings")'>設定</a>
     </nav>
   </div>
 </template>

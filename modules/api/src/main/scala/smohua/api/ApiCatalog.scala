@@ -6,28 +6,32 @@ object ApiCatalog {
   val all: List[Endpoint] = List(
     Endpoint("GET", "/api/me", "自分の情報"),
     Endpoint("GET", "/api/users?q=", "ユーザーを探す"),
-    Endpoint("GET", "/api/forms?q=&all=true", "自分が持ち主か編集できるフォーム（all=true は管理者だけ。すべてのフォーム）"),
+    Endpoint(
+      "GET",
+      "/api/forms?q=&all=true",
+      "自分が持ち主か、共有された（編集できる・回答を見るだけの）フォーム。role は自分の役割（all=true は管理者だけ。すべてのフォーム）"
+    ),
     Endpoint(
       "POST",
       "/api/forms",
       "フォームを作る {title, description?, questions?: [{id, kind, label, help?, required?, options?, scaleMin?, scaleMax?}]}。kind は short・long・single・multi・dropdown・scale・date・number・email"
     ),
     Endpoint("POST", "/api/forms/lookup", "フォームの題名・状態・回答の数をまとめて読む {ids}（連携サービス向け。100件まで）"),
-    Endpoint("GET", "/api/forms/{formId}", "フォームの中身（質問・設定）"),
+    Endpoint("GET", "/api/forms/{formId}", "フォームの中身（質問・設定）。role は自分の役割（owner・editor・viewer＝回答を見るだけ）"),
     Endpoint(
       "PATCH",
       "/api/forms/{formId}",
-      "フォームを変える {title?, description?, status?: draft|open|closed, access?: anyone|login, oneResponse?, confirmation?, questions?, notice?: {inApp, mail, stui, stuiChannel, statusEvents（受付の開始・締め切りも知らせる）, receipt（回答した人に控えをメールで送る）}, editorIds?, schedule?: {from?, until?}（ISO 8601. 受付期間）, appearance?: {background, card, text, accent（#rrggbb）, submitLabel, showTitle, showDescription, showBranding, showAnonymous, css}}"
+      "フォームを変える {title?, description?, status?: draft|open|closed, access?: anyone|login, oneResponse?, confirmation?, questions?, notice?: {inApp, mail, stui, stuiChannel, statusEvents（受付の開始・締め切りも知らせる）, receipt（回答した人に控えをメールで送る）}, editorIds?（編集できる人）, viewerIds?（回答を見るだけの人. 共有は持ち主と管理者だけが変えられる）, schedule?: {from?, until?}（ISO 8601. 受付期間）, appearance?: {background, card, text, accent（#rrggbb）, submitLabel, showTitle, showDescription, showBranding, showAnonymous, css}}"
     ),
     Endpoint("DELETE", "/api/forms/{formId}", "フォームを削除する（持ち主・管理者）"),
-    Endpoint("POST", "/api/forms/{formId}/duplicate", "フォームを写して新しい下書きを作る"),
+    Endpoint("POST", "/api/forms/{formId}/duplicate", "フォームを写して新しい下書きを作る（編集できる人以上）"),
     Endpoint(
       "GET",
       "/api/forms/{formId}/responses?before=&limit=",
       "回答の一覧（新しい順。before は seq。total は最初のページだけ数え、続きのページでは -1）"
     ),
     Endpoint("GET", "/api/forms/{formId}/responses.csv", "回答の CSV"),
-    Endpoint("DELETE", "/api/forms/{formId}/responses/{responseId}", "回答を削除する"),
+    Endpoint("DELETE", "/api/forms/{formId}/responses/{responseId}", "回答を削除する（編集できる人以上）"),
     Endpoint("GET", "/api/forms/{formId}/summary", "質問ごとの集計（選択肢の件数・平均・記述）"),
     Endpoint(
       "GET",

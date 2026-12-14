@@ -17,7 +17,7 @@ import scala.concurrent.duration.*
 
 /**
  * 通知. 回答が届いた・受付を始めた・締め切ったときに知らせる.
- *  - フォームの持ち主と編集できる人へ（form.notify で選ぶ）: 画面内の通知とプッシュ通知（PWA）はその場で出す.
+ *  - フォームの持ち主と共有した人（編集できる人・回答を見るだけの人）へ（form.notify で選ぶ）: 画面内の通知とプッシュ通知（PWA）はその場で出す.
  *    メール（SMTP. 送り先を skereru にすれば skereru に届く）と stui（POST /api/apps/notify）は、送信待ちの表（notify_outbox）に積み、裏のワーカーが送る.
  *    受付の開始・締め切りは statusEvents を選んだときだけ.
  *  - 回答した人へ（receipt）: 回答の控えをメールで送る（ログインして回答した人は IdP のアドレスへ答えを載せて、
@@ -86,7 +86,7 @@ final class NotifyService(forms: FormStore,
     Periodic.run(30.seconds, 10.seconds, ErrorCode.AcceptingWatchFailed)(syncAccepting(None))
 
   /**
-   * 持ち主と編集できる人へ（except は知らせない人. 自分で回答した人）. 通知の行・送信待ちは、宛先の人数によらず1回の insert で入れる.
+   * 持ち主と共有した人へ（except は知らせない人. 自分で回答した人）. 通知の行・送信待ちは、宛先の人数によらず1回の insert で入れる.
    * 回答（responseId あり）が続けて届いたときは、Quiet の間に知らせた人には、画面内の通知だけを出す.
    */
   private def toWatchers(f: FormRow,
