@@ -34,7 +34,7 @@ object Guards {
   def apply(app: HttpRoutes[IO], cfg: ApiConfig): HttpRoutes[IO] = {
     val https = cfg.publicUrl.startsWith("https://")
     // Origin（なければ Referer）と Sec-Fetch-Site を確かめる. "null"（サンドボックスの iframe など）も別のサイトとして扱う
-    val csrf = Csrf.Policy(cfg.publicUrl, devLocalhost = cfg.devLogin).copy(safeMethods = Csrf.SafeWithOptions)
+    val csrf = Csrf.Policy(cfg.publicUrl, devLocalhost = cfg.devLogin)
     /*
      * すべての応答に付けるセキュリティのヘッダー（応答が自分で付けたものは残す）。iframe に入れさせない（クリックジャッキング）。
      * ただし回答の画面（embed）は、どのサイトにも埋め込めるようにする（Cookie は SameSite=Lax なので、別のサイトの iframe の中ではログインしていない扱いになる）。
@@ -42,8 +42,7 @@ object Guards {
     val policy = SecurityHeaders.Policy(
       hsts = SecurityHeaders.hsts(https),
       referrer = Some("same-origin"),
-      csp = Some(SecurityHeaders.FrameCsp),
-      keepExisting = true
+      csp = Some(SecurityHeaders.FrameCsp)
     )
     val embedPolicy =
       policy.copy(frameOptions = None, csp = Some("frame-ancestors *; base-uri 'self'; object-src 'none'"))

@@ -592,7 +592,7 @@ class ApiSpec extends DbSuite {
   }
 
   withDb("プッシュの購読は1人あたり新しい20件まで") { xa =>
-    val store = new sbirds.push.PushStore(xa, maxPerUser = Some(PushRoutes.MaxPerUser))
+    val store = new sbirds.push.PushStore(xa, None, maxPerUser = Some(PushRoutes.MaxPerUser))
     for {
       e <- env(xa)
       u <- newUser(e.users, "端末の多い人")

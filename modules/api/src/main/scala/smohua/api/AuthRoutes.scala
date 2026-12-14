@@ -38,9 +38,7 @@ final class AuthRoutes(oidc: Option[OidcClient],
     val cookie = OidcLoginFlow.StateCookie(
       "smohua_login_state",
       cfg.cookieSecure,
-      maxAge = 900,
-      clear = OidcLoginFlow.Clear.Never,
-      checkWithoutCode = true
+      maxAge = 900
     )
 
     def returnTo(req: Request[IO]): String = safeReturn(param(req, "returnTo"))

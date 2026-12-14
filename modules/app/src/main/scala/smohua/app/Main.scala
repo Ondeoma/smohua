@@ -65,7 +65,7 @@ object Main extends IOApp.Simple {
         oidc <- Resource.eval(cfg.oidc.traverse(OidcClient.create(_, http)))
         sess = new SessionAuth(users, cfg.api)
         idpEvents = new IdpUserEvents(users, activity)
-        pushStore = new sbirds.push.PushStore(xa, maxPerUser = Some(PushRoutes.MaxPerUser))
+        pushStore = new sbirds.push.PushStore(xa, Some(box), maxPerUser = Some(PushRoutes.MaxPerUser))
         push <- Resource.eval(sbirds.push.PushService.create(pushStore, http, cfg.api.publicUrl, "smohua"))
         // 利用者が決めた URL（フォームの通知先）へは、確かめた IP にそのままつなぐクライアントで送る（リダイレクトは追わない）
         hookHttp <- sbirds.net.NetGuard.client(cfg.notifyPolicy, timeout = 30.seconds).map(HttpClientTelemetry(_))
