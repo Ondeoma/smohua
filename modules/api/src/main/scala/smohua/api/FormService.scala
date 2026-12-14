@@ -5,7 +5,7 @@ import cats.syntax.all.*
 import io.circe.Json
 import io.circe.syntax.*
 import smohua.core.*
-import sbirds.shared.AppError
+import sbirds.shared.{AppError, Csv}
 import smohua.db.*
 import sbirds.observe.{Metrics, Telemetry}
 import smohua.shared.*
@@ -322,14 +322,14 @@ final class FormService(forms: FormStore, notifier: NotifyService, activity: Act
     def page(after: Option[Long]): fs2.Stream[IO, String] =
       fs2.Stream.eval(forms.responsesAfter(f.id, after, CsvPage)).flatMap { rs =>
         val lines = rs.map(r =>
-          Forms.csvLine(List(r.seq.toString, fmt.format(r.createdAt), r.respondent.fold("")(_.name)) ++
+          Csv.line(List(r.seq.toString, fmt.format(r.createdAt), r.respondent.fold("")(_.name)) ++
             qs.map(Answers.of(r.answers, _)))
         )
         fs2.Stream.emits(lines) ++ (if rs.size < CsvPage then fs2.Stream.empty else page(rs.lastOption.map(_.seq)))
       }
     (
       f.title.take(60) + ".csv",
-      (fs2.Stream.emit("\uFEFF" + Forms.csvLine(Forms.csvHeader(qs))) ++ page(None)).through(fs2.text.utf8.encode)
+      (fs2.Stream.emit(Csv.Bom + Csv.line(Forms.csvHeader(qs))) ++ page(None)).through(fs2.text.utf8.encode)
     )
   }
 

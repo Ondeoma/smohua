@@ -4,7 +4,6 @@ import cats.data.Kleisli
 import cats.effect.*
 import org.http4s.*
 import sbirds.http.{BodyLimit, Csrf, Errors, SecurityHeaders, Spa}
-import sbirds.shared.AppError
 import smohua.core.ErrorCode
 
 /**
@@ -75,15 +74,8 @@ object Guards {
    * 処理の中で起きた例外の応答。本文が読めない・形が違う（MessageFailure）は 400（パーサーの文は返さない）、
    * それ以外は Errors.handle で 500（例外の文は返さず、コード付きでログにだけ残す）。HttpApp の一番外側に付ける。
    */
-  def recovered(app: HttpApp[IO]): HttpApp[IO] = Errors.handle(
-    Kleisli(req =>
-      app.run(req).handleErrorWith {
-        case e: MessageFailure => Errors.respond(AppError(ErrorCode.RequestBodyInvalid, None, Some(e)))
-        case e => IO.raiseError(e)
-      }
-    ),
-    ErrorCode.Unexpected
-  )
+  def recovered(app: HttpApp[IO]): HttpApp[IO] =
+    Errors.recovered(app, ErrorCode.RequestBodyInvalid, ErrorCode.Unexpected)
 
   /**
    * 画面（index.html）の CSP。スクリプトは自分のサイトのものと、index.html に直接書いたもの（テーマの読み込み。ハッシュで許す）だけ。
@@ -97,22 +89,14 @@ object Guards {
               embed: Boolean,
               rum: Option[String],
               idp: Option[String] = None,
-              fill: Boolean = false): String = {
-    val idpOrigin = idp.flatMap(u => scala.util.Try(java.net.URI.create(u)).toOption)
-      .filter(u => u.getScheme != null && u.getAuthority != null).map(u => s"${u.getScheme}://${u.getAuthority}")
-    val inline = Spa.inlineScriptHashes(indexHtml)
-    List(
-      "default-src 'self'",
-      ("script-src 'self'" :: inline ++ rum.toList).mkString(" "),
-      "style-src 'self' 'unsafe-inline'",
-      ((if fill then "img-src 'self' data: blob:" else "img-src 'self' data: blob: https:") :: idpOrigin.toList)
-        .mkString(" "),
-      "font-src 'self' data:",
-      ("connect-src 'self'" :: rum.toList ++ sbirds.http.SecurityHeaders.ssoOrigin.toList).mkString(" "),
-      "object-src 'none'",
-      "base-uri 'self'",
-      "form-action 'self'",
-      if embed then "frame-ancestors *" else "frame-ancestors 'none'"
-    ).mkString("; ")
-  }
+              fill: Boolean = false): String =
+    Spa.pageCsp(
+      indexHtml,
+      rum,
+      idp.flatMap(Spa.origin),
+      img = if fill then "'self' data: blob:" else "'self' data: blob: https:",
+      afterImg = List("font-src 'self' data:"),
+      frameAncestors = if embed then "*" else "'none'",
+      formActionLast = false
+    )
 }

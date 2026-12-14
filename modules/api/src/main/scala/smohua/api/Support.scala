@@ -1,8 +1,6 @@
 package smohua.api
 
-import cats.effect.*
 import sbirds.http.RateLimitConfig
-import sbirds.shared.AppError
 
 import scala.concurrent.duration.*
 
@@ -12,7 +10,7 @@ final case class ApiConfig(adminGroups: Set[String],
                            sessionTtl: FiniteDuration = 14.days,
                            cookieName: String = "smohua_session",
                            devLogin: Boolean = false,
-                           timezone: String = "Asia/Tokyo",
+                           timezone: String = sbirds.http.TimeZones.Default,
                            version: String = "0.1.0",
                            oauthClients: List[OAuthClient] = Nil,
                            stui: Option[sbirds.links.LinkConfig] = None,
@@ -27,7 +25,7 @@ final case class ApiConfig(adminGroups: Set[String],
 
   /** 通知の日時を書くときのタイムゾーン（TIMEZONE）。 */
   val zone: java.time.ZoneId =
-    scala.util.Try(java.time.ZoneId.of(timezone)).getOrElse(java.time.ZoneId.of("Asia/Tokyo"))
+    sbirds.http.TimeZones.of(timezone)
 
   /** 開発中（DEV_LOGIN）だけ、画面の開発サーバー（http://localhost:…・http://127.0.0.1:…）も自分のサイトとして扱う。 */
   def devOrigin(url: String): Boolean = devLogin &&
@@ -38,7 +36,8 @@ final case class ApiConfig(adminGroups: Set[String],
 type OAuthClient = sbirds.oauth.OAuthClient
 val OAuthClient = sbirds.oauth.OAuthClient
 
-type Res[A] = IO[Either[AppError, A]]
+/** 処理の結果（失敗は AppError. sbirds.http.Res）. */
+export sbirds.http.Res
 
 /** 送信の結果の、メトリクス（smohua.notifications.sent）の result の値。 */
 def resultLabel(r: sbirds.db.OutboxResult): String = r match {

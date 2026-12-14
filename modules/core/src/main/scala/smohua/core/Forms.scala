@@ -225,19 +225,6 @@ object Forms {
       case _ => Right(s)
     }
 
-  private val NumberRe = "^[+-]?(?:\\d+\\.?\\d*|\\.\\d+)(?:[eE][+-]?\\d+)?$".r
-
-  /**
-   * CSV の1セル。表計算ソフトで式として動かないよう、= + - @（全角の ＝ ＋ － ＠ も）で始まる値には ' を付ける。
-   * 数として読める値（-5 など）は式にならないので、そのまま数として出す。
-   */
-  def csvCell(s: String): String = {
-    val v = if s.nonEmpty && "=+-@\t\r＝＋－＠".contains(s.head) && !NumberRe.matches(s) then "'" + s else s
-    if v.exists(c => c == ',' || c == '"' || c == '\n' || c == '\r') then "\"" + v.replace("\"", "\"\"") + "\"" else v
-  }
-
-  def csvLine(cells: List[String]): String = cells.map(csvCell).mkString(",") + "\r\n"
-
   /** 回答の一覧の見出し。 */
   def csvHeader(qs: List[QuestionDto]): List[String] = List("番号", "回答日時", "回答者") ++ qs.map(_.label)
 

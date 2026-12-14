@@ -428,17 +428,5 @@ object Paths {
   def fill(id: UUID): String = s"/f/$id"
 }
 
-object Html {
-  def escape(s: String): String = {
-    val b = new StringBuilder(s.length + 16)
-    s.foreach {
-      case '<' => b.append("&lt;")
-      case '>' => b.append("&gt;")
-      case '&' => b.append("&amp;")
-      case '"' => b.append("&quot;")
-      case '\'' => b.append("&#39;")
-      case c => b.append(c)
-    }
-    b.toString
-  }
-}
+/** HTML のエスケープ（sbirds-lib）. */
+export sbirds.shared.Html

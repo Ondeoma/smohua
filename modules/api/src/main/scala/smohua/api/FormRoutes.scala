@@ -129,10 +129,9 @@ final class FormRoutes(forms: FormStore, svc: FormService, val sessions: Session
   /** 回答の CSV（作るのは FormService.csv）. */
   private def csv(s: AuthSession, f: FormRow): IO[Response[IO]] = {
     val (file, body) = svc.csv(s, f)
-    val name = java.net.URLEncoder.encode(file, "UTF-8").replace("+", "%20")
     IO.pure(Response[IO](Status.Ok).withEntity(body).putHeaders(
       `Content-Type`(MediaType.text.csv, Charset.`UTF-8`),
-      "Content-Disposition" -> s"attachment; filename=\"responses.csv\"; filename*=UTF-8''$name",
+      "Content-Disposition" -> sbirds.http.HttpParts.contentDisposition(file, ascii = Some("responses.csv")),
       "Cache-Control" -> "no-store"
     ))
   }

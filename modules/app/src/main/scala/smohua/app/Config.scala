@@ -58,7 +58,7 @@ object Config {
       notifyPolicy <- sbirds.net.NetGuard.Policy.allowList(
         list("NOTIFY_ALLOW_INTERNAL") ++ List("STUI_URL", "STUI_INTERNAL_URL").flatMap(opt).flatMap(hostOf)
       ).left.map(e => s"NOTIFY_ALLOW_INTERNAL: $e")
-      tz <- opt("TIMEZONE").getOrElse("Asia/Tokyo") match {
+      tz <- opt("TIMEZONE").getOrElse(sbirds.http.TimeZones.Default) match {
         case z if scala.util.Try(java.time.ZoneId.of(z)).isSuccess => Right(z)
         case z => Left(s"TIMEZONE が正しくありません: $z（例: Asia/Tokyo）")
       }
