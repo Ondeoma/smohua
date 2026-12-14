@@ -5,7 +5,7 @@ import cats.syntax.all.*
 import io.circe.Json
 import org.http4s.*
 import org.http4s.circe.CirceEntityCodec.*
-import sbirds.links.{LinkFailure, StuiClient}
+import sbirds.links.{LinkClient, LinkFailure, LinkRoutes, StuiClient}
 import smohua.core.ErrorCode
 import smohua.db.*
 import smohua.shared.*
@@ -53,8 +53,11 @@ final class StuiRoutes(stui: Option[StuiClient], activity: ActivityStore, val se
   private def getIntegrationsStuiConnect(req: Request[IO]): IO[Response[IO]] =
     sessionOnly(req)(s =>
       withService(c =>
-        c.link.authorizeUrl(s.user.id, callback, param(req, "returnTo").getOrElse("/settings")).flatMap(u =>
-          redirect(u)
+        // 連携を始めた利用者の IdP の sub を login_hint で渡す（stui に別の人でログインしていれば許可させない）
+        c.link.store.subOf(s.user.id).flatMap(sub =>
+          c.link.authorizeUrl(s.user.id, callback, param(req, "returnTo").getOrElse("/settings"), sub).flatMap(u =>
+            redirect(u)
+          )
         )
       )
     )
@@ -71,12 +74,16 @@ final class StuiRoutes(stui: Option[StuiClient], activity: ActivityStore, val se
             param(req, "code") match {
               case None => done(back, "error")
               case Some(code) =>
-                c.link.exchange(s.user.id, code, verifier, callback).flatMap {
-                  case true =>
-                    activity.audit(Some(s.user.id), "web", "integration.connect", Some(P), Json.obj()) *>
-                      done(back, "connected")
-                  case false => done(back, "error")
-                }
+                // トークンの持ち主が連携を始めた利用者と違えば、失効させて保存しない
+                c.link.store.subOf(s.user.id).flatMap(sub =>
+                  c.link.exchange(s.user.id, code, verifier, callback, sub).flatMap {
+                    case LinkClient.Exchanged.Connected =>
+                      activity.audit(Some(s.user.id), "web", "integration.connect", Some(P), Json.obj()) *>
+                        done(back, "connected")
+                    case LinkClient.Exchanged.AccountMismatch => done(back, LinkRoutes.AccountMismatch)
+                    case LinkClient.Exchanged.Failed => done(back, "error")
+                  }
+                )
             }
         }
       }

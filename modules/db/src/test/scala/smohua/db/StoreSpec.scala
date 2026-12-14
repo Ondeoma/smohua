@@ -5,37 +5,14 @@ import cats.effect.*
 import cats.syntax.all.*
 import io.circe.Json
 import io.circe.syntax.*
-import munit.CatsEffectSuite
 import smohua.core.*
 import smohua.shared.*
 
 import java.util.UUID
 import scala.concurrent.duration.*
 
-/** DB を使うテストの共通部分。TEST_DATABASE_URL がなければ飛ばす（例: jdbc:postgresql://localhost:54398/smohua_test）。 */
-trait DbSuite extends CatsEffectSuite {
-
-  private val cfg: Option[DbConfig] = sys.env.get("TEST_DATABASE_URL").map(url =>
-    DbConfig(
-      url,
-      sys.env.getOrElse("TEST_DATABASE_USER", "smohua"),
-      sys.env.getOrElse("TEST_DATABASE_PASSWORD", "smohua")
-    )
-  )
-
-  private val xaFixture = ResourceSuiteLocalFixture(
-    "xa",
-    cfg.fold(Resource.eval(IO.raiseError[doobie.Transactor[IO]](new RuntimeException("no db"))))(c =>
-      Resource.eval(Database.migrate(c)) *> Database.transactor(c)
-    )
-  )
-
-  override def munitFixtures = if cfg.isDefined then List(xaFixture) else Nil
-
-  protected def withDb(name: String)(body: doobie.Transactor[IO] => IO[Unit]): Unit =
-    test(name) {
-      if cfg.isEmpty then IO(assume(false, "TEST_DATABASE_URL が未設定")) else body(xaFixture())
-    }
+/** DB を使うテストの共通部分（TEST_DATABASE_URL の読み取り・マイグレーションは sbirds-lib の testkit）。 */
+abstract class DbSuite extends sbirds.testkit.DbSuite("smohua") {
 
   protected def newUser(users: UserStore, name: String, avatar: Option[String] = None): IO[User] =
     users.upsert(s"test:${UUID.randomUUID()}", name, Some(s"${UUID.randomUUID()}@example.com"), avatar)
@@ -296,13 +273,9 @@ class StoreSpec extends DbSuite {
 
   withDb("知らせ: 小さい番号の変更が後からコミットされても、読み位置のすき間から読み直して一度だけ配る") { xa =>
     val users = new UserStore(xa); val forms = new FormStore(xa)
-    val url = sys.env("TEST_DATABASE_URL")
+    val db = dbCfg.get
     val open = IO.blocking {
-      val c = java.sql.DriverManager.getConnection(
-        url,
-        sys.env.getOrElse("TEST_DATABASE_USER", "smohua"),
-        sys.env.getOrElse("TEST_DATABASE_PASSWORD", "smohua")
-      )
+      val c = java.sql.DriverManager.getConnection(db.url, db.user, db.password)
       c.setAutoCommit(false)
       c
     }

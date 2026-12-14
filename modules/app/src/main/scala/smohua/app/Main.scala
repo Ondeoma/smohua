@@ -87,7 +87,9 @@ object Main extends IOApp.Simple {
           feed.loop,
           purgeLoop(users, forms, targetStore, activity, lock),
           // 平文の通知先の URL を暗号化して移し、前の形式・前の鍵の暗号文を書き直す（起動のときに 1 回. 1 ノードだけ）
-          SecretJobs.run(xa, lock, box)
+          SecretJobs.run(xa, lock, box),
+          // 保存した連携のトークンが、連携を始めた利用者のものかを確かめる（別のアカウントで許可されたものを消す）
+          sbirds.links.LinkAccountCheck.run(stui.map(_.link).toList, tokens.subOf(_), Some(lock))
         ) :+
           // IdP（sruru）との 1 日 1 回の照らし合わせ（知らせの取りこぼしの保険. OIDC を使うときだけ）
           UserReconciler.optional(oidc, http, lock, idpEvents)(users.oidcSubs)
