@@ -65,6 +65,7 @@ object Store {
   def refreshUnread(): Unit = if (me.v.isDefined) Api.unread().foreach { n =>
     if (n > unread.v) desktopNotify()
     if (n != unread.v) unread := n
+    sbirds.web.Badge.set(n)
   }
 
   /** まとめて読み直す（つなぎ直したとき・SSE がつながらないとき）. */
