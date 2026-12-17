@@ -64,7 +64,9 @@ object Main extends IOApp.Simple {
         // 秘密の値の暗号化（APP_SECRET の鍵. 前の鍵は APP_SECRET_PREVIOUS）
         box = SecretBox(cfg.appSecret, cfg.appSecretPrevious)
         oidc <- Resource.eval(cfg.oidc.traverse(OidcClient.create(_, http)))
-        sess = new SessionAuth(users, cfg.api)
+        // MCP の OAuth（sruru が resource を指定されて出した JWT）. リソースの URL は sruru のアプリの「MCP のリソースの URL」と同じ値
+        mcpResource = cfg.api.publicUrl.stripSuffix("/") + "/mcp"
+        sess = new SessionAuth(users, cfg.api, oidc.map(new sbirds.auth.McpAccessTokens(_, mcpResource)))
         idpEvents = new IdpUserEvents(users, activity)
         pushStore = new sbirds.push.PushStore(xa, Some(box), maxPerUser = Some(PushRoutes.MaxPerUser))
         push <- Resource.eval(sbirds.push.PushService.create(pushStore, http, cfg.api.publicUrl, "smohua"))
@@ -119,7 +121,10 @@ object Main extends IOApp.Simple {
             new FormTargetRoutes(svc, targets, activity, sess).routes <+>
             RumRoutes.routes <+>
             new PushRoutes(pushStore, push, sess).routes
-        app = rest <+> new McpRoutes(rest, sess, cfg.api.publicUrl).routes
+        mcpOAuth = cfg.oidc.map(o =>
+          sbirds.mcp.McpServer.OAuthResource(mcpResource, o.issuer, List("smohua:read", "smohua:write"))
+        )
+        app = rest <+> new McpRoutes(rest, sess, cfg.api.publicUrl, mcpOAuth).routes
         all <-
           Resource.eval(cfg.staticDir.traverse(spa(_, cfg.oidc.map(_.issuer), sess.appNames))).map(_.fold(app)(app <+>
             _))

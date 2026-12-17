@@ -2,20 +2,39 @@ package smohua.api
 
 import cats.effect.*
 import org.http4s.*
-import sbirds.auth.Crypto
-import sbirds.http.{SessionAuthBase, SessionCookie}
+import sbirds.auth.{Crypto, McpAccessTokens, McpGrant}
+import sbirds.http.{HttpParts, SessionAuthBase, SessionCookie}
 import smohua.auth.ApiKeys
 import smohua.core.*
 import smohua.db.*
 
+import java.nio.charset.StandardCharsets
 import java.time.Instant
+import java.util.UUID
 
-/** 認証: Cookie のセッション、または `Authorization: Bearer <APIキー>`。 */
-final class SessionAuth(users: UserStore, cfg: ApiConfig)
+/**
+ * 認証: Cookie のセッション、`Authorization: Bearer <APIキー>`、または sruru が MCP 用に出したアクセストークン（JWT）。
+ * mcpTokens を渡すと、Claude Code などが OAuth で受け取ったトークンで MCP（とツールが呼ぶ REST）を使える。
+ */
+final class SessionAuth(users: UserStore, cfg: ApiConfig, mcp: Option[McpAccessTokens] = None)
   extends SessionAuthBase[AuthSession](
     new SessionCookie(cfg.cookieName, cfg.cookieSecure, cfg.sessionTtl),
     ApiKeys.looksLike
   ) {
+
+  override protected def mcpTokens: Option[McpAccessTokens] = mcp
+
+  /**
+   * MCP のアクセストークンの持ち主: sub の利用者（一度 smohua にログインした人. 無効・IdP で停止中・エージェント専用アカウントは除く）。
+   * API キーと同じ扱い（MCP 経由・スコープは read〈:write があれば write も〉・admin なし・OAuth のクライアントの印なし）。
+   * キーの ID はクライアントごとに決まった値（クライアントの ID から作る）。
+   */
+  override protected def findOAuth(g: McpGrant, req: Request[IO]): IO[Option[AuthSession]] =
+    users.usableBySub(g.sub).map(_.map { (u, gs) =>
+      val scopes = Set(Scope.Read) ++ Option.when(g.canWrite)(Scope.Write)
+      val kid = UUID.nameUUIDFromBytes(("oauth:" + g.clientId).getBytes(StandardCharsets.UTF_8))
+      AuthSession(u, gs, isAdmin(u, gs), AuthVia.ApiKey(kid, scopes, None, mcp = true))
+    })
 
   private def isAdmin(u: User, gs: List[Group]) = u.isAdmin || gs.exists(g => cfg.adminGroups.contains(g.name))
 
@@ -32,13 +51,17 @@ final class SessionAuth(users: UserStore, cfg: ApiConfig)
 
   protected def deleteSession(hash: Array[Byte]): IO[Unit] = users.deleteSession(hash)
 
-  /** 認証がまだ有効か（ログアウト・ユーザーの無効化・キーの失効の後は false）。開いたままの SSE の確認用で、ユーザー・グループは読まない。 */
+  /** 認証がまだ有効か（ログアウト・ユーザーの無効化・キーの失効の後は false）。開いたままの SSE の確認用で、ユーザー・グループは読まない（MCP のアクセストークンは確かめ直す）。 */
   def alive(req: Request[IO]): IO[Boolean] =
-    bearer(req) match {
-      case Some(token) => users.keyAlive(Crypto.sha256(token), Instant.now())
-      case None =>
-        cookie.hash(req).fold(IO.pure(false))(hash => users.sessionAlive(hash, Instant.now()))
-    }
+    if mcp.isDefined && HttpParts.bearer(req).map(_.trim).exists(McpAccessTokens.looksLike) then
+      // MCP のアクセストークン: 確かめ直す（期限切れ・利用者の無効化で false）
+      fromRequest(req).map(_.isDefined)
+    else
+      bearer(req) match {
+        case Some(token) => users.keyAlive(Crypto.sha256(token), Instant.now())
+        case None =>
+          cookie.hash(req).fold(IO.pure(false))(hash => users.sessionAlive(hash, Instant.now()))
+      }
 
   /** claims: LoginResult.sessionClaims（OIDC でログインしたとき. ID トークンそのものは持たない）. */
   def issue(user: User, claims: Option[String] = None): IO[ResponseCookie] =
