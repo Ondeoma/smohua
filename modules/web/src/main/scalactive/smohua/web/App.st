@@ -66,6 +66,7 @@ def showHeader = Store.me.mapC(_.isDefined && !FormLook.embedded && !FormLook.fr
       <RouterLink to="/activity" class="icon bell">
         🔔<span v-if="hasUnread" class="dot">{{ unreadLabel }}</span>
       </RouterLink>
+      <AppSwitcher />
       <div class="me">
         <button class="ghost me-btn" @click="s.menu := !s.menu.v"><Avatar :user="meBrief.v" :size="26" /><span class="hide-sp">{{ userName }}</span> ▾</button>
         <div v-if="s.menu" class="menu-bg" @click="s.menu := false"></div>
