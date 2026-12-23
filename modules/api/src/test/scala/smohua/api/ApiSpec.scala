@@ -1068,4 +1068,46 @@ class ApiSpec extends DbSuite {
       _ <- drain(e)
     } yield ()
   }
+
+  withDb("システム管理者にも、共有されていないフォームは見えない。管理画面の API では、持ち主と共有だけを変えられる") { xa =>
+    env(xa).flatMap { e =>
+      def ids(j: Json) = j.asArray.toList.flatten.flatMap(_.hcursor.get[UUID]("id").toOption)
+      for {
+        o <- newUser(e.users, "持ち主"); ko <- key(e, o)
+        a <- newUser(e.users, "管理者"); _ <- e.users.update(a.id, Some(true), None)
+        ka <- key(e, a, List("read", "write", "admin"))
+        f <- e.forms.create(o.id, "退職の面談", "", Nil)
+        api = s"/api/forms/${f.id}"
+        path = s"/api/admin/forms/${f.id}/sharing"
+        (_, list) <- call(e, Method.GET, "/api/forms?all=true", Some(ka))
+        _ = assert(!ids(list).contains(f.id))
+        st <- List(api, s"$api/responses", s"$api/responses.csv").traverse(call(e, Method.GET, _, Some(ka)).map(_._1))
+        _ = assertEquals(st.distinct, List(Status.NotFound))
+        look <- call(e, Method.POST, "/api/forms/lookup", Some(ka), Some(Json.obj("ids" -> List(f.id).asJson)))
+        _ = assertEquals(look._2.hcursor.downField("forms").values.map(_.size), Some(0))
+        // 管理画面の API は管理者だけ
+        no <- List("/api/admin/forms", path).traverse(call(e, Method.GET, _, Some(ko)).map(_._1))
+        _ = assertEquals(no.distinct, List(Status.Forbidden))
+        (_, all) <- call(e, Method.GET, "/api/admin/forms", Some(ka))
+        _ = assert(ids(all).contains(f.id))
+        share = (owner: UUID, viewers: List[UUID]) =>
+          Some(Json.obj(
+            "ownerId" -> owner.asJson,
+            "editorIds" -> List.empty[UUID].asJson,
+            "viewerIds" -> viewers.asJson
+          ))
+        // 見るだけの人に加えると、回答は見え、設定は変えられない
+        (p1, _) <- call(e, Method.PUT, path, Some(ka), share(o.id, List(a.id)))
+        (g1, _) <- call(e, Method.GET, s"$api/responses", Some(ka))
+        (g2, _) <- call(e, Method.PATCH, api, Some(ka), Some(Json.obj("title" -> "x".asJson)))
+        _ = assertEquals((p1, g1, g2), (Status.Ok, Status.Ok, Status.Forbidden))
+        // 持ち主を変えると、前の持ち主には見えない
+        (p2, _) <- call(e, Method.PUT, path, Some(ka), share(a.id, Nil))
+        (g3, _) <- call(e, Method.GET, api, Some(ko))
+        (bad, _) <- call(e, Method.PUT, path, Some(ka), share(UUID.randomUUID(), Nil))
+        _ = assertEquals((p2, g3, bad), (Status.Ok, Status.NotFound, Status.NotFound))
+        (d, _) <- call(e, Method.DELETE, s"/api/admin/forms/${f.id}", Some(ka))
+      } yield assertEquals(d, Status.NoContent)
+    }
+  }
 }

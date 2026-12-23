@@ -167,7 +167,7 @@ class FormsSpec extends munit.FunSuite {
     val e = Some(FormRole.Editor)
     List(View, Edit, DeleteResponse).foreach(a => assertEquals(ok(e, a), Right(()), a.toString))
     List(Share, ChangeChannel, Delete, ViewTargets, EditTargets).foreach(a => assert(ok(e, a).isLeft, a.toString))
-    // 持ち主（管理者）は全部
+    // 持ち主は全部
     FormAction.values.foreach(a => assertEquals(ok(Some(FormRole.Owner), a), Right(()), a.toString))
     // 参照専用のキーは、持ち主でも変えられない（見るのはよい）
     assertEquals(ok(Some(FormRole.Owner), Edit, write = false), Left(ErrorCode.ApiKeyReadOnly))

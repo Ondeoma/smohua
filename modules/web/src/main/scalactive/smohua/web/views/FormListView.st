@@ -6,11 +6,11 @@ import smohua.shared.*
 import scala.scalajs.concurrent.JSExecutionContext.Implicits.queue
 
 // フォームの一覧（自分が持ち主か、共有された（編集できる・回答を見るだけの）もの）. ここから新しいフォームを作る.
-case class State(q: RV[String], all: RV[Boolean], forms: AsyncState[List[FormSummaryDto]])
+case class State(q: RV[String], forms: AsyncState[List[FormSummaryDto]])
 
 def initState() = {
-  val q = RV(""); val all = RV(false)
-  State(q, all, useAsync(Api.forms(q.v.trim, all.v), immediate = false))
+  val q = RV("")
+  State(q, useAsync(Api.forms(q.v.trim), immediate = false))
 }
 
 // 読み直しが重なったときは、最後のものだけを出す
@@ -46,7 +46,6 @@ def mine(f: FormSummaryDto): Boolean = Store.myId.contains(f.owner.id)
     <form class="row filter" @submit.prevent="load(s)">
       <input type="search" v-model="s.q" placeholder="題名で絞り込み" class="grow">
       <button type="submit">検索</button>
-      <label v-if="Store.isAdmin" class="check small"><input type="checkbox" v-model="s.all" @change="load(s)"> すべての人のフォーム（管理者）</label>
     </form>
     <div v-if="empty(s)" class="empty card">
       <img :src='AppNames.logo("/logo.svg").v' alt="" height="96" class="brand-logo">

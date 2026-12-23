@@ -22,7 +22,7 @@ import java.util.UUID
 import scala.concurrent.duration.*
 
 /**
- * フォームの通知先（持ち主と管理者が決める. 回答の中身がフォームの外へ出るため）.
+ * フォームの通知先（持ち主が決める. 回答の中身がフォームの外へ出るため）.
  *  - chat_hook: stui・Slack・Mattermost の受信 Webhook に {"text", "username"} を投稿する（URL が鍵）.
  *  - webhook: イベントの JSON（FormPayload）を、HMAC-SHA256 の署名（X-Smohua-Signature）付きで送る.
  *  - mail: 決まったメールアドレスへ送る（SMTP）.

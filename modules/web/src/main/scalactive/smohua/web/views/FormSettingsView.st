@@ -14,8 +14,8 @@ case class Props(formId: UUID)
 case class State(form: RV[Option[FormDto]] = RV(None), access: RV[String] = RV(FormAccess.Login), once: RV[Boolean] = RV(false),
                  confirmation: RV[String] = RV(""), inApp: RV[Boolean] = RV(true), mail: RV[Boolean] = RV(false), stui: RV[Boolean] = RV(false),
                  stuiChannel: RV[String] = RV(""), statusEvents: RV[Boolean] = RV(false), receipt: RV[Boolean] = RV(false),
-                 editors: RV[List[UserBrief]] = RV(Nil), viewers: RV[List[UserBrief]] = RV(Nil), userQ: RV[String] = RV(""),
-                 found: RV[List[UserBrief]] = RV(Nil), stuiLinked: RV[Boolean] = RV(false), latest: LatestFn = useLatest(),
+                 editors: RV[List[UserBrief]] = RV(Nil), viewers: RV[List[UserBrief]] = RV(Nil),
+                 owner: RV[Option[UserBrief]] = RV(None), stuiLinked: RV[Boolean] = RV(false),
                  from: RV[String] = RV(""), until: RV[String] = RV(""),
                  bg: RV[String] = RV(""), card: RV[String] = RV(""), text: RV[String] = RV(""), accent: RV[String] = RV(""),
                  submitLabel: RV[String] = RV(""), showTitle: RV[Boolean] = RV(true), showDesc: RV[Boolean] = RV(true),
@@ -28,7 +28,7 @@ def show(s: State, f: FormDto): Unit = {
   s.form := Some(f); s.access := f.access; s.once := f.oneResponse; s.confirmation := f.confirmation
   s.inApp := f.notice.inApp; s.mail := f.notice.mail; s.stui := f.notice.stui; s.stuiChannel := f.notice.stuiChannel
   s.statusEvents := f.notice.statusEvents; s.receipt := f.notice.receipt
-  s.editors := f.editors; s.viewers := f.viewers
+  s.owner := Some(f.owner); s.editors := f.editors; s.viewers := f.viewers
   s.from := f.schedule.from.map(Fmt.localInput).getOrElse(""); s.until := f.schedule.until.map(Fmt.localInput).getOrElse("")
   val a = f.appearance
   s.bg := a.background; s.card := a.card; s.text := a.text; s.accent := a.accent; s.submitLabel := a.submitLabel
@@ -51,34 +51,14 @@ def mounted(s: State, props: Props): Unit = {
 def request(s: State): UpdateFormReq =
   UpdateFormReq(access = Some(s.access.v), oneResponse = Some(s.once.v && s.access.v == FormAccess.Login),
     confirmation = Some(s.confirmation.v), notice = Some(FormNotifyDto(s.inApp.v, s.mail.v, s.stui.v, s.stuiChannel.v, s.statusEvents.v, s.receipt.v)),
-    editorIds = Option.when(ownerOrAdmin(s))(s.editors.v.map(_.id)),
-    viewerIds = Option.when(ownerOrAdmin(s))(s.viewers.v.map(_.id)),
+    editorIds = Option.when(isOwner(s))(s.editors.v.map(_.id)),
+    viewerIds = Option.when(isOwner(s))(s.viewers.v.map(_.id)),
     schedule = Some(FormScheduleDto(Fmt.fromLocalInput(s.from.v), Fmt.fromLocalInput(s.until.v))),
     appearance = Some(FormAppearanceDto(s.bg.v, s.card.v, s.text.v, s.accent.v, s.submitLabel.v, s.showTitle.v, s.showDesc.v, s.showBrand.v,
       s.showAnon.v, s.css.v)))
 
 def save(s: State, props: Props): Unit =
   Toasts.report(Api.updateForm(props.formId, request(s))) { f => show(s, f); Toasts.show("保存しました") }
-
-def search(s: State): Unit = {
-  val q = s.userQ.v.trim
-  // 打つたびに探すので、届いた順が前後しても、最後の入力に対する結果だけを出す
-  if (q.isEmpty) { s.latest.cancel(); s.found := Nil }
-  else s.latest(Api.users(q, 8)).foreach(us =>
-    s.found := us.filterNot(u => shared(s, u) || s.form.v.exists(_.owner.id == u.id)))
-}
-
-def shared(s: State, u: UserBrief): Boolean = (s.editors.v ++ s.viewers.v).exists(_.id == u.id)
-
-/** 共有に加える（edit なら編集できる人、そうでなければ回答を見るだけの人. 片方にだけ入れる）. */
-def addMember(s: State, u: UserBrief, edit: Boolean): Unit = {
-  removeMember(s, u)
-  if (edit) s.editors := s.editors.v :+ u else s.viewers := s.viewers.v :+ u
-  s.found := Nil; s.userQ := ""
-}
-def removeMember(s: State, u: UserBrief): Unit = {
-  s.editors := s.editors.v.filterNot(_.id == u.id); s.viewers := s.viewers.v.filterNot(_.id == u.id)
-}
 
 def duplicate(props: Props): Unit =
   Toasts.report(Api.duplicateForm(props.formId)) { f => Toasts.show("フォームを複製しました（下書き）"); Router.go(Paths.form(f.id)) }
@@ -104,10 +84,10 @@ def isLogin(s: State) = s.access.mapC(_ == FormAccess.Login)
 /** 回答を見るだけの人か（設定は見せない）. */
 def viewOnly(s: State) = s.form.mapC(_.exists(_.role == FormRole.Viewer))
 def editable(s: State) = s.form.mapC(_.exists(_.role != FormRole.Viewer))
-/** 持ち主か管理者か. 共有（編集できる人・見るだけの人）と stui のチャンネル（持ち主の連携で投稿するため）を変えられるのは、持ち主と管理者だけ. */
-def ownerOrAdmin(s: State): Boolean = s.form.v.exists(f => Store.myId.contains(f.owner.id)) || Store.me.v.exists(_.isAdmin)
-def owner(s: State) = computed { ownerOrAdmin(s) }
-def notOwner(s: State) = computed { !ownerOrAdmin(s) }
+/** 持ち主か. 共有（編集できる人・見るだけの人）と stui のチャンネル（持ち主の連携で投稿するため）を変えられるのは、持ち主だけ. */
+def isOwner(s: State): Boolean = s.form.v.exists(f => Store.myId.contains(f.owner.id))
+def owner(s: State) = computed { isOwner(s) }
+def notOwner(s: State) = computed { !isOwner(s) }
 def hasMail = Store.config.mapC(_.exists(_.mail))
 def hasStui = Store.config.mapC(_.exists(_.stui))
 def needLink(s: State) = computed { s.stui.v && !s.stuiLinked.v }
@@ -179,7 +159,7 @@ def receiptNoAddress(s: State) = computed {
           <label class="field"><span>投稿するチャンネル（空なら、連携している人それぞれに DM で知らせます）</span>
             <input type="text" v-model="s.stuiChannel" placeholder="例: 総務" maxlength="100" :disabled="notOwner(s)"></label>
           <p v-if="needLink(s)" class="small warn">{{ AppNames.of("stui") }} と連携していません。<a href="/settings" @click.prevent='Router.go("/settings")'>個人設定</a>の「{{ AppNames.of("stui") }} 連携」で連携すると届きます。</p>
-          <p class="muted small">チャンネルへの投稿は、持ち主の {{ AppNames.of("stui") }} の連携を使います（持ち主がそのチャンネルに参加している必要があります）。チャンネルを変えられるのは、持ち主と管理者だけです。</p>
+          <p class="muted small">チャンネルへの投稿は、持ち主の {{ AppNames.of("stui") }} の連携を使います（持ち主がそのチャンネルに参加している必要があります）。チャンネルを変えられるのは、持ち主だけです。</p>
         </div>
         <label class="check"><input type="checkbox" v-model="s.statusEvents"> 受付を始めたとき・締め切ったときも知らせる（受付期間の始まり・終わりを含む）</label>
         <h3>回答した人への控え</h3>
@@ -191,28 +171,8 @@ def receiptNoAddress(s: State) = computed {
 
       <section class="panel">
         <h2>共有</h2>
-        <p class="muted small">編集できる人は、質問と設定を変えられ、回答を見て削除できます。回答を見るだけの人は、回答の一覧・集計・CSV だけが見られます（質問・設定・共有は変えられず、回答も削除できません）。共有を変えられるのは、持ち主と管理者だけです。</p>
-        <div v-for="f in forms(s)" class="row person"><Avatar :user="Some(Fmt.person(f.owner))" :size="24" /><span class="grow">{{ f.owner.name }}</span><span class="badge">持ち主</span></div>
-        <div v-for="u in s.editors" :key="u.id" class="row person">
-          <Avatar :user="Some(Fmt.person(u))" :size="24" /><span class="grow">{{ u.name }}</span><span class="badge">{{ FormRole.label(FormRole.Editor) }}</span>
-          <button v-if="owner(s)" class="small ghost" @click="addMember(s, u, false)">見るだけにする</button>
-          <button v-if="owner(s)" class="small ghost" @click="removeMember(s, u)">外す</button>
-        </div>
-        <div v-for="u in s.viewers" :key="u.id" class="row person">
-          <Avatar :user="Some(Fmt.person(u))" :size="24" /><span class="grow">{{ u.name }}</span><span class="badge">{{ FormRole.label(FormRole.Viewer) }}</span>
-          <button v-if="owner(s)" class="small ghost" @click="addMember(s, u, true)">編集できるようにする</button>
-          <button v-if="owner(s)" class="small ghost" @click="removeMember(s, u)">外す</button>
-        </div>
-        <div v-if="owner(s)" class="add">
-          <input type="search" v-model="s.userQ" placeholder="名前・メールで探して追加" @input="search(s)">
-          <div v-if="s.found.mapC(_.nonEmpty)" class="found">
-            <div v-for="u in s.found" :key="u.id" class="row">
-              <Avatar :user="Some(Fmt.person(u))" :size="22" /><span class="grow">{{ u.name }}</span>
-              <button class="small ghost" @click="addMember(s, u, true)">編集できる人</button>
-              <button class="small ghost" @click="addMember(s, u, false)">見るだけ</button>
-            </div>
-          </div>
-        </div>
+        <p class="muted small">編集できる人は、質問と設定を変えられ、回答を見て削除できます。回答を見るだけの人は、回答の一覧・集計・CSV だけが見られます（質問・設定・共有は変えられず、回答も削除できません）。共有を変えられるのは、持ち主だけです。</p>
+        <FormSharing :owner="s.owner" :editors="s.editors" :viewers="s.viewers" :canEdit="isOwner(s)" />
       </section>
 
       <div class="row bar"><span class="grow"></span><button class="primary" @click="save(s, props)">保存</button></div>
@@ -238,12 +198,6 @@ def receiptNoAddress(s: State) = computed {
 .conf { margin-top: .9rem; }
 .sub { margin: .3rem 0 0 1.5rem; }
 .warn { color: var(--warn); }
-.person { padding: .3rem 0; }
-.add { position: relative; margin-top: .5rem; max-width: 420px; }
-.add input { width: 100%; }
-.found { position: absolute; left: 0; right: 0; top: 2.3rem; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; box-shadow: var(--shadow); z-index: 10; padding: .2rem; }
-.found .row { padding: .35rem .5rem; border-radius: 6px; gap: .3rem; }
-.found .row:hover { background: var(--hover); }
 .bar { margin-bottom: 1rem; }
 .wrap { flex-wrap: wrap; align-items: flex-end; gap: .8rem; }
 .clear { margin-bottom: .2rem; }

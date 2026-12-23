@@ -21,10 +21,10 @@ final class FormService(forms: FormStore, notifier: NotifyService, activity: Act
   /** フォームごとの回答の送信の回数（IP を変えても数える. 各ノードのメモリで数え、1台あたりはノードの数で割る）. */
   private val perForm = sbirds.http.RateLimit.counter(cfg.rateLimit.perNode(cfg.formSubmitPerMinute))
 
-  /** 持ち主か管理者か. */
-  private def isOwner(s: AuthSession, f: FormRow): Boolean = f.ownerId == s.user.id || s.canAdmin
+  /** 持ち主か（システム管理者も、共有されていないフォームは見えない. 管理画面では持ち主・共有だけを変えられる）. */
+  private def isOwner(s: AuthSession, f: FormRow): Boolean = f.ownerId == s.user.id
 
-  /** 自分の役割（持ち主・管理者は owner。共有されていなければ None）. */
+  /** 自分の役割（持ち主は owner。共有されていなければ None）. */
   def role(s: AuthSession, f: FormRow): IO[Option[String]] =
     if isOwner(s, f) then IO.pure(Some(FormRole.Owner)) else forms.sharedRole(f.id, s.user.id)
 
@@ -139,7 +139,7 @@ final class FormService(forms: FormStore, notifier: NotifyService, activity: Act
             _ <- Either.cond(r.editorIds.forall(_.size <= 50), (), AppError(ErrorCode.FormTooManyEditors))
             _ <- Either.cond(r.viewerIds.forall(_.size <= 50), (), AppError(ErrorCode.FormTooManyViewers))
             _ <- if r.editorIds.isEmpty && r.viewerIds.isEmpty then Right(()) else need(role, FormAction.Share)
-            // チャンネルへの知らせは持ち主の stui の連携で送るので、送り先は持ち主（と管理者）だけが決める
+            // チャンネルへの知らせは持ち主の stui の連携で送るので、送り先は持ち主だけが決める
             _ <-
               if r.notice.forall(n => channel(n) == channel(f.notice)) then Right(())
               else need(role, FormAction.ChangeChannel)
@@ -187,15 +187,48 @@ final class FormService(forms: FormStore, notifier: NotifyService, activity: Act
   def delete(s: AuthSession, id: UUID): Res[Unit] =
     access(s, id, FormAction.Delete).flatMap {
       case Left(f) => IO.pure(Left(f))
-      case Right(f) =>
-        forms.delete(id) *> activity.audit(
-          Some(s.user.id),
-          s.viaString,
-          "form.delete",
-          Some(id.toString),
-          Json.obj("title" -> f.title.asJson)
-        ).as(Right(()))
+      case Right(f) => remove(s, f)
     }
+
+  private def remove(s: AuthSession, f: FormRow): Res[Unit] =
+    forms.delete(f.id) *> activity.audit(
+      Some(s.user.id),
+      s.viaString,
+      "form.delete",
+      Some(f.id.toString),
+      Json.obj("title" -> f.title.asJson)
+    ).as(Right(()))
+
+  // ---------------------------------------------------------------- 管理画面（システム管理者）
+
+  /** フォームの持ち主と共有（中身は返さない）. */
+  def adminSharing(id: UUID): Res[FormSharingDto] =
+    forms.find(id).flatMap {
+      case None => IO.pure(Left(NotFound))
+      case Some(f) => (forms.briefs(List(f.ownerId)), forms.editors(id), forms.viewers(id)).mapN((o, es, vs) =>
+          Right(FormSharingDto(o.headOption.getOrElse(UserBrief(f.ownerId, "", None)), es, vs))
+        )
+    }
+
+  /** 持ち主と共有を変える（管理画面から. 共有されていないフォームも）. */
+  def adminShare(s: AuthSession, id: UUID, r: FormSharingReq): Res[FormSharingDto] =
+    if r.editorIds.size > 50 then IO.pure(Left(AppError(ErrorCode.FormTooManyEditors)))
+    else if r.viewerIds.size > 50 then IO.pure(Left(AppError(ErrorCode.FormTooManyViewers)))
+    else
+      forms.setSharing(id, r.ownerId, r.editorIds, r.viewerIds).flatMap {
+        case None => IO.pure(Left(NotFound))
+        case Some(false) => IO.pure(Left(AppError(ErrorCode.UserNotFound)))
+        case Some(true) => activity.audit(
+            Some(s.user.id),
+            s.viaString,
+            "admin.form.sharing",
+            Some(id.toString),
+            r.asJson
+          ) *> adminSharing(id)
+      }
+
+  def adminDelete(s: AuthSession, id: UUID): Res[Unit] =
+    forms.find(id).flatMap(_.fold(IO.pure(Left(NotFound)))(remove(s, _)))
 
   /** 質問と設定を写した新しいフォーム（下書き。回答は写さない）。 */
   def duplicate(s: AuthSession, id: UUID): Res[FormDto] =
@@ -354,7 +387,7 @@ final class FormService(forms: FormStore, notifier: NotifyService, activity: Act
     val wanted = ids.distinct
     for {
       found <- forms.findMany(wanted)
-      shared <- if s.canAdmin then IO.pure(Map.empty[UUID, String]) else forms.sharedRoles(found.map(_.id), s.user.id)
+      shared <- forms.sharedRoles(found.map(_.id), s.user.id)
       seen = found.filter(f => isOwner(s, f) || shared.contains(f.id))
       stats <- forms.statsMany(seen.map(_.id))
       byId = seen.map(f => f.id -> f).toMap

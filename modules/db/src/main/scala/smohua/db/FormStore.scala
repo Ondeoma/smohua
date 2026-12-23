@@ -143,13 +143,10 @@ final class FormStore(xa: Transactor[IO]) extends TxStore(xa) {
     )].unique)
 
   /** 自分が持ち主か、共有された（編集できる・見るだけの）フォーム（all なら全部。管理者用）。q は題名で絞る。role は自分の役割（共有されていなければ owner）。 */
-  def list(userId: UUID, all: Boolean, q: Option[String], limit: Int): IO[List[FormSummaryDto]] = tx {
+  def list(userId: UUID, q: Option[String], limit: Int): IO[List[FormSummaryDto]] = tx {
     val where = List(
       Some(fr"f.deleted_at is null"),
-      Option.when(!all)(
-        fr"""(f.owner_id = $userId or exists(select 1 from form_editor e where e.form_id = f.id and e.user_id = $userId)
-              or exists(select 1 from form_viewer v where v.form_id = f.id and v.user_id = $userId))"""
-      ),
+      Some(sharedWith(userId)),
       q.map(_.trim).filter(_.nonEmpty).map(s => fr"f.title ilike ${Sql.containing(s)}")
     ).flatten
     (fr"""select f.id, f.title, f.status, f.access, jsonb_array_length(f.questions),
@@ -158,12 +155,46 @@ final class FormStore(xa: Transactor[IO]) extends TxStore(xa) {
                  u.id, u.name, u.avatar_url, false, f.updated_at,
                  case when f.owner_id = $userId then ${FormRole.Owner}
                       when exists(select 1 from form_editor e where e.form_id = f.id and e.user_id = $userId) then ${FormRole.Editor}
-                      when exists(select 1 from form_viewer v where v.form_id = f.id and v.user_id = $userId) then ${FormRole.Viewer}
-                      else ${FormRole.Owner} end
+                      else ${FormRole.Viewer} end
           from form f join app_user u on u.id = f.owner_id""" ++ Sql.whereAnd(where) ++
       fr"order by f.updated_at desc limit $limit")
       .query[FormSummaryDto].to[List]
   }
+
+  /** userId が持ち主か、共有されたフォーム（f）の条件. */
+  private def sharedWith(userId: UUID): Fragment =
+    fr"""(f.owner_id = $userId or exists(select 1 from form_editor e where e.form_id = f.id and e.user_id = $userId)
+          or exists(select 1 from form_viewer v where v.form_id = f.id and v.user_id = $userId))"""
+
+  /** すべてのフォームの題名と持ち主・人数（管理画面. visible は userId にも通常の画面で見えるか）. */
+  def adminList(userId: UUID, q: Option[String], limit: Int): IO[List[AdminFormDto]] = tx {
+    val where = List(
+      Some(fr"f.deleted_at is null"),
+      q.map(_.trim).filter(_.nonEmpty).map(s =>
+        fr"(f.title ilike ${Sql.containing(s)} or u.name ilike ${Sql.containing(s)})"
+      )
+    ).flatten
+    (fr"""select f.id, f.title, f.status, u.id, u.name, u.avatar_url, false, not u.disabled and u.idp_revoked_at is null,
+                 (select count(*)::int from form_response r where r.form_id = f.id),
+                 (select count(*)::int from form_editor e where e.form_id = f.id),
+                 (select count(*)::int from form_viewer v where v.form_id = f.id), f.updated_at, """ ++
+      sharedWith(userId) ++
+      fr"from form f join app_user u on u.id = f.owner_id" ++ Sql.whereAnd(where) ++
+      fr"order by f.updated_at desc limit $limit").query[AdminFormDto].to[List]
+  }
+
+  /** 持ち主と共有を置き換える（管理画面）. フォームがなければ None、新しい持ち主が使えない人なら false. */
+  def setSharing(id: UUID, owner: UUID, editors: List[UUID], viewers: List[UUID]): IO[Option[Boolean]] = tx(
+    findC(id).flatMap(_.traverse(_ =>
+      sql"""update form set owner_id = $owner, updated_at = now() where id = $id and (owner_id = $owner or exists(
+              select 1 from app_user u where u.id = $owner and not u.disabled and u.idp_revoked_at is null))""".update.run
+        .flatMap {
+          case 0 => false.pure[ConnectionIO]
+          case _ => replaceMembers(EditorTable, id, editors) *>
+              replaceMembers(ViewerTable, id, viewers.filterNot(editors.contains)) *> event(id, "form.updated").as(true)
+        }
+    ))
+  )
 
   /**
    * 指定した項目だけを変える。editorIds・viewerIds は置き換え（持ち主・無効なユーザーは入れない）。

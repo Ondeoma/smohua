@@ -32,6 +32,10 @@ final class FormRoutes(forms: FormStore, svc: FormService, val sessions: Session
     case req @ GET -> Root / "api" / "forms" / UuidVar(id) / "summary" => getFormSummary(req, id)
     case req @ GET -> Root / "api" / "public" / "forms" / UuidVar(id) => getPublicForm(req, id)
     case req @ POST -> Root / "api" / "public" / "forms" / UuidVar(id) / "responses" => postPublicFormResponses(req, id)
+    case req @ GET -> Root / "api" / "admin" / "forms" => getAdminForms(req)
+    case req @ DELETE -> Root / "api" / "admin" / "forms" / UuidVar(id) => deleteAdminForm(req, id)
+    case req @ GET -> Root / "api" / "admin" / "forms" / UuidVar(id) / "sharing" => getAdminSharing(req, id)
+    case req @ PUT -> Root / "api" / "admin" / "forms" / UuidVar(id) / "sharing" => putAdminSharing(req, id)
     case req @ GET -> Root / "api" / "notifications" => getNotifications(req)
     case req @ GET -> Root / "api" / "notifications" / "unread" => getNotificationsUnread(req)
     case req @ POST -> Root / "api" / "notifications" / "read" => postNotificationsRead(req)
@@ -41,11 +45,22 @@ final class FormRoutes(forms: FormStore, svc: FormService, val sessions: Session
     authed(req)(s =>
       forms.list(
         s.user.id,
-        all = s.canAdmin && param(req, "all").contains("true"),
         param(req, "q"),
         intParam(req, "limit", 200, 500)
-      ).map(fs => if s.canAdmin then fs.map(_.copy(role = FormRole.Owner)) else fs).flatMap(Ok(_))
+      ).flatMap(Ok(_))
     )
+
+  private def getAdminForms(req: Request[IO]): IO[Response[IO]] =
+    admin(req)(s => forms.adminList(s.user.id, param(req, "q"), 1000).flatMap(Ok(_)))
+
+  private def deleteAdminForm(req: Request[IO], id: UUID): IO[Response[IO]] =
+    admin(req)(s => respond(svc.adminDelete(s, id))(_ => NoContent()))
+
+  private def getAdminSharing(req: Request[IO], id: UUID): IO[Response[IO]] =
+    admin(req)(_ => okJson(svc.adminSharing(id)))
+
+  private def putAdminSharing(req: Request[IO], id: UUID): IO[Response[IO]] =
+    admin(req)(s => body[FormSharingReq](req)(r => okJson(svc.adminShare(s, id, r))))
 
   private def postForms(req: Request[IO]): IO[Response[IO]] =
     authed(req)(s => body[CreateFormReq](req)(r => respond(svc.create(s, r))(Created(_))))

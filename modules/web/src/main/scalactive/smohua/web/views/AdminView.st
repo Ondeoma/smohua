@@ -6,7 +6,7 @@ import smohua.web.parts.*
 
 import scala.scalajs.concurrent.JSExecutionContext.Implicits.queue
 
-// 管理（システム管理者）: ユーザー・監査ログ（すべての人のフォームは、フォームの一覧の「すべての人のフォーム」で見られる）
+// 管理（システム管理者）: ユーザー・フォームの持ち主と共有・監査ログ
 case class State(tab: RV[String] = RV("users"), users: RV[List[UserDto]] = RV(Nil), q: RV[String] = RV(""), audit: RV[List[AuditDto]] = RV(Nil))
 
 def initState() = State()
@@ -44,6 +44,7 @@ def me(u: UserDto): Boolean = Store.myId.contains(u.id)
     <h1>管理</h1>
     <nav class="tabs">
       <button :class='tab(s, "users")' @click='openTab(s, "users")'>ユーザー</button>
+      <button :class='tab(s, "forms")' @click='openTab(s, "forms")'>フォーム</button>
       <button :class='tab(s, "audit")' @click='openTab(s, "audit")'>監査ログ</button>
     </nav>
     <div v-if='isTab(s, "users")'>
@@ -66,6 +67,7 @@ def me(u: UserDto): Boolean = Store.myId.contains(u.id)
         </table>
       </div>
     </div>
+    <AdminForms v-if='isTab(s, "forms")' />
     <div v-if='isTab(s, "audit")' class="table-wrap">
       <table class="list">
         <thead><tr><th>日時</th><th>操作者</th><th>経路</th><th>操作</th><th>対象</th><th>詳細</th></tr></thead>

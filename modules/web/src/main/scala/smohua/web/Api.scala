@@ -34,8 +34,8 @@ object Api extends sbirds.web.ApiBase {
 
   // ---------------------------------------------------------------- フォーム（作る側）
 
-  def forms(q: String = "", all: Boolean = false): Future[List[FormSummaryDto]] =
-    get[List[FormSummaryDto]]("/api/forms" + query("q" -> Some(q), "all" -> Option.when(all)("true")))
+  def forms(q: String = ""): Future[List[FormSummaryDto]] =
+    get[List[FormSummaryDto]]("/api/forms" + query("q" -> Some(q)))
   def form(id: UUID): Future[FormDto] = get[FormDto](s"/api/forms/$id")
   def createForm(title: String): Future[FormDto] =
     post[FormDto]("/api/forms", CreateFormReq(title).asJson.dropNullValues)
@@ -49,7 +49,7 @@ object Api extends sbirds.web.ApiBase {
   def deleteResponse(id: UUID, responseId: UUID): Future[Unit] = delete(s"/api/forms/$id/responses/$responseId")
   def summary(id: UUID): Future[FormSummaryStatsDto] = get[FormSummaryStatsDto](s"/api/forms/$id/summary")
 
-  // 通知先（持ち主と管理者だけ）
+  // 通知先（持ち主だけ）
   def targets(id: UUID): Future[List[FormTargetDto]] = get[List[FormTargetDto]](s"/api/forms/$id/targets")
   def createTarget(id: UUID, r: FormTargetReq): Future[FormTargetDto] =
     post[FormTargetDto](s"/api/forms/$id/targets", r.asJson.dropNullValues)

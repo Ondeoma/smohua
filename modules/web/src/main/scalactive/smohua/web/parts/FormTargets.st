@@ -5,7 +5,7 @@ import smohua.shared.*
 import java.util.UUID
 import scala.scalajs.concurrent.JSExecutionContext.Implicits.queue
 
-// フォームの通知先（チャットの受信 Webhook・署名付きの Webhook・メールアドレス）. フォームの設定の画面に置く（持ち主と管理者だけ）.
+// フォームの通知先（チャットの受信 Webhook・署名付きの Webhook・メールアドレス）. フォームの設定の画面に置く（持ち主だけ）.
 // 編集中の値は1つずつの RV に持つ（入力のたびにモーダルを作り直さないように）.
 case class Props(formId: UUID)
 
@@ -91,7 +91,7 @@ def stuiName = AppNames.of("stui")
 <template>
   <section class="panel">
     <div class="row"><h2 class="grow">通知先（Webhook・メールアドレス）</h2><button class="primary small" @click="edit(s, None)">＋ 通知先を追加</button></div>
-    <p class="muted small">回答が届いた・受付を始めた・締め切ったときに、ほかのサービスや決まったメールアドレスへ知らせます。回答の中身がフォームの外へ出るので、持ち主と管理者だけが設定できます。</p>
+    <p class="muted small">回答が届いた・受付を始めた・締め切ったときに、ほかのサービスや決まったメールアドレスへ知らせます。回答の中身がフォームの外へ出るので、持ち主だけが設定できます。</p>
     <table class="list">
       <thead><tr><th>名前</th><th>送り先</th><th>きっかけ</th><th></th></tr></thead>
       <tbody>

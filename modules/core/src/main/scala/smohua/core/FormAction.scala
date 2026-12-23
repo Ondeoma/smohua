@@ -6,7 +6,7 @@ import smohua.shared.FormRole
  * フォームへの操作と、それに要る役割（フォームの権限の判定はここだけで行う）.
  *   - 回答を見るだけの人（viewer）: 見る（フォーム・回答の一覧・集計・CSV）だけ.
  *   - 編集できる人（editor）: 質問・設定・公開の範囲・見た目を変え、回答を消せる.
- *   - 持ち主と管理者（owner）: 共有（編集できる人・見るだけの人）・stui のチャンネル・通知先・フォームの削除.
+ *   - 持ち主（owner）: 共有（編集できる人・見るだけの人）・stui のチャンネル・通知先・フォームの削除.
  * min は要る役割、write は変更か（参照専用のキーでは断る）、denied は役割が足りないときのエラー.
  */
 enum FormAction(val min: String, val write: Boolean, val denied: ErrorCode) {

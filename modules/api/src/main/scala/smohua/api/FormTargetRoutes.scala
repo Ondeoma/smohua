@@ -11,7 +11,7 @@ import smohua.shared.*
 
 import java.util.UUID
 
-/** フォームの通知先（受信 Webhook・Webhook・メールアドレス）. 見る・変えるのは、持ち主と管理者だけ. */
+/** フォームの通知先（受信 Webhook・Webhook・メールアドレス）. 見る・変えるのは、持ち主だけ. */
 final class FormTargetRoutes(svc: FormService,
                              targets: TargetService,
                              activity: ActivityStore,

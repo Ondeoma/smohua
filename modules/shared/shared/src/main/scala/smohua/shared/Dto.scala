@@ -101,7 +101,7 @@ object FormStatus {
 }
 
 /**
- * フォームに対する自分の役割. owner（持ち主か管理者）・editor（編集できる人）・viewer（回答を見るだけの人）.
+ * フォームに対する自分の役割. owner（持ち主）・editor（編集できる人）・viewer（回答を見るだけの人）.
  * 何ができるかは smohua.core.FormAction で決める（ここは名前と強さの順だけ）.
  */
 object FormRole {
@@ -258,7 +258,7 @@ object TargetKind {
   }
 }
 
-/** フォームの通知先（持ち主と管理者だけが見られる. secret は webhook の署名の鍵）. lastError は直近の送信の失敗の理由. */
+/** フォームの通知先（持ち主だけが見られる. secret は webhook の署名の鍵）. lastError は直近の送信の失敗の理由. */
 final case class FormTargetDto(id: UUID,
                                name: String,
                                kind: String,
@@ -364,6 +364,24 @@ final case class FormSummaryDto(id: UUID,
                                 owner: UserBrief,
                                 updatedAt: Timestamp,
                                 role: String = FormRole.Owner) derives Encoder.AsObject, Decoder
+
+/** 管理画面のフォーム（共有されていないものも. ownerActive: 持ち主が使える人か. visible: 自分も通常の画面で見えるか）. */
+final case class AdminFormDto(id: UUID,
+                              title: String,
+                              status: String,
+                              owner: UserBrief,
+                              ownerActive: Boolean,
+                              responseCount: Int,
+                              editors: Int,
+                              viewers: Int,
+                              updatedAt: Timestamp,
+                              visible: Boolean) derives Encoder.AsObject, Decoder
+
+/** フォームの持ち主と共有（管理画面）. */
+final case class FormSharingDto(owner: UserBrief, editors: List[UserBrief], viewers: List[UserBrief])
+  derives Encoder.AsObject, Decoder
+final case class FormSharingReq(ownerId: UUID, editorIds: List[UUID], viewerIds: List[UUID])
+  derives Encoder.AsObject, Decoder
 
 final case class CreateFormReq(title: String,
                                description: Option[String] = None,

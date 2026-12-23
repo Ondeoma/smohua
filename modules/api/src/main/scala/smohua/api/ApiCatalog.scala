@@ -8,8 +8,8 @@ object ApiCatalog {
     Endpoint("GET", "/api/users?q=", "ユーザーを探す"),
     Endpoint(
       "GET",
-      "/api/forms?q=&all=true",
-      "自分が持ち主か、共有された（編集できる・回答を見るだけの）フォーム。role は自分の役割（all=true は管理者だけ。すべてのフォーム）"
+      "/api/forms?q=",
+      "自分が持ち主か、共有された（編集できる・回答を見るだけの）フォーム。role は自分の役割"
     ),
     Endpoint(
       "POST",
@@ -21,9 +21,9 @@ object ApiCatalog {
     Endpoint(
       "PATCH",
       "/api/forms/{formId}",
-      "フォームを変える {title?, description?, status?: draft|open|closed, access?: anyone|login, oneResponse?, confirmation?, questions?, notice?: {inApp, mail, stui, stuiChannel, statusEvents（受付の開始・締め切りも知らせる）, receipt（回答した人に控えをメールで送る）}, editorIds?（編集できる人）, viewerIds?（回答を見るだけの人. 共有は持ち主と管理者だけが変えられる）, schedule?: {from?, until?}（ISO 8601. 受付期間）, appearance?: {background, card, text, accent（#rrggbb）, submitLabel, showTitle, showDescription, showBranding, showAnonymous, css}}"
+      "フォームを変える {title?, description?, status?: draft|open|closed, access?: anyone|login, oneResponse?, confirmation?, questions?, notice?: {inApp, mail, stui, stuiChannel, statusEvents（受付の開始・締め切りも知らせる）, receipt（回答した人に控えをメールで送る）}, editorIds?（編集できる人）, viewerIds?（回答を見るだけの人. 共有は持ち主だけが変えられる）, schedule?: {from?, until?}（ISO 8601. 受付期間）, appearance?: {background, card, text, accent（#rrggbb）, submitLabel, showTitle, showDescription, showBranding, showAnonymous, css}}"
     ),
-    Endpoint("DELETE", "/api/forms/{formId}", "フォームを削除する（持ち主・管理者）"),
+    Endpoint("DELETE", "/api/forms/{formId}", "フォームを削除する（持ち主）"),
     Endpoint("POST", "/api/forms/{formId}/duplicate", "フォームを写して新しい下書きを作る（編集できる人以上）"),
     Endpoint(
       "GET",
@@ -36,7 +36,7 @@ object ApiCatalog {
     Endpoint(
       "GET",
       "/api/forms/{formId}/targets",
-      "フォームの通知先（受信 Webhook・Webhook・メールアドレス。持ち主・管理者。参照専用のキーには署名の鍵を返さず、URL はホストまで）"
+      "フォームの通知先（受信 Webhook・Webhook・メールアドレス。持ち主。参照専用のキーには署名の鍵を返さず、URL はホストまで）"
     ),
     Endpoint(
       "POST",
@@ -53,6 +53,10 @@ object ApiCatalog {
     Endpoint("POST", "/api/notifications/read", "通知を既読にする {ids?}（省略するとすべて）"),
     Endpoint("GET", "/api/integrations/links", "通知を送れる兄弟のサービス（stui）と、連携済みかどうか"),
     Endpoint("GET", "/api/integrations/stui/channels", "stui で投稿先に選べるチャンネル（自分が参加しているもの）"),
+    Endpoint("GET", "/api/admin/forms?q=", "すべてのフォームの題名・持ち主・人数（管理者。共有されていないものも。質問・回答は返さない）"),
+    Endpoint("DELETE", "/api/admin/forms/{formId}", "フォームを削除する（管理者）"),
+    Endpoint("GET", "/api/admin/forms/{formId}/sharing", "フォームの持ち主と共有（管理者）"),
+    Endpoint("PUT", "/api/admin/forms/{formId}/sharing", "持ち主と共有を変える {ownerId, editorIds, viewerIds}（管理者）"),
     Endpoint("GET", "/api/admin/users", "ユーザーの一覧（管理者）"),
     Endpoint("PATCH", "/api/admin/users/{userId}", "ユーザーを変える {isAdmin?, disabled?}（管理者）"),
     Endpoint("GET", "/api/admin/audit", "監査ログ（管理者）")
