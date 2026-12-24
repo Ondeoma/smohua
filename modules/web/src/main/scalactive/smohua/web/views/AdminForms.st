@@ -4,8 +4,6 @@ import smohua.web.parts.*
 import smohua.shared.*
 import io.circe.syntax.*
 
-import scala.scalajs.concurrent.JSExecutionContext.Implicits.queue
-
 // 管理（システム管理者）: すべてのフォームの題名・持ち主・共有. 共有されていないものも扱える（質問・回答は出さない）.
 case class State(forms: RV[List[AdminFormDto]] = RV(Nil), q: RV[String] = RV(""), hiddenOnly: RV[Boolean] = RV(false),
                  editing: RV[Option[AdminFormDto]] = RV(None), owner: RV[Option[UserBrief]] = RV(None),

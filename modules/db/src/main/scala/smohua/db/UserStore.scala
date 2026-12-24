@@ -13,7 +13,10 @@ import java.time.Instant
 import java.util.UUID
 
 /** ユーザー・グループ・セッション・ログイン途中の状態・APIキー。 */
-final class UserStore(xa: Transactor[IO]) extends SessionTxStore(xa) {
+final class UserStore(xa: Transactor[IO]) extends SessionTxStore(xa)
+  with sbirds.db.ApiKeys
+  with sbirds.db.UserAdmin
+  with sbirds.db.UserGroups {
 
   private val userCols =
     fr"u.id, u.sub, u.name, u.email, u.avatar_url, u.is_admin, u.disabled, u.timezone, u.idp_revoked_at is not null"
@@ -38,34 +41,10 @@ final class UserStore(xa: Transactor[IO]) extends SessionTxStore(xa) {
     ].unique
   )
 
-  /**
-   * まだログインしたことのない IdP の利用者を、編集できる人の候補に出せるよう先に登録する（すでにあれば何もしない）。
-   * ログインしたときに upsert が名前・アイコン・最後のログインを入れる。
-   */
-  def preRegister(sub: String, name: String, email: Option[String]): IO[Unit] = tx(
-    sql"""insert into app_user (id, sub, name, email) values (${UUID.randomUUID()}, $sub, $name, $email)
-          on conflict (sub) do nothing""".update.run
-  ).void
-
   def find(id: UUID): IO[Option[User]] = tx(findC(id))
 
   def findC(id: UUID): ConnectionIO[Option[User]] =
     (fr"select" ++ userCols ++ fr"from app_user u where u.id = $id").query[User].option
-
-  /** ログイン時に IdP の groups クレームで所属を置き換える。 */
-  def syncGroups(userId: UUID, names: List[String]): IO[Unit] = tx {
-    val ns = names.map(_.trim).filter(_.nonEmpty).distinct
-    for {
-      ids <- ns.traverse(n =>
-        sql"""insert into user_group (id, name) values (${UUID.randomUUID()}, $n)
-              on conflict (name) do update set name = excluded.name returning id""".query[UUID].unique
-      )
-      _ <- sql"delete from group_member where user_id = $userId".update.run
-      _ <- ids.traverse_(g =>
-        sql"insert into group_member (group_id, user_id) values ($g, $userId) on conflict do nothing".update.run
-      )
-    } yield ()
-  }
 
   /** 一覧（管理画面・編集できる人の候補）。q で名前・メールアドレスを絞る。 */
   def list(q: Option[String], includeDisabled: Boolean, limit: Int = 500): IO[List[UserDto]] = tx {
@@ -87,21 +66,11 @@ final class UserStore(xa: Transactor[IO]) extends SessionTxStore(xa) {
    * 管理者の権限・無効を変える。無効にしたら、セッションを消し、その人が持ち主の受付中のフォームを締め切る
    * （持ち主のいないフォームに回答が集まり続け、通知先へも送られ続けないように。管理者は開き直せる）。
    */
-  def update(id: UUID, isAdmin: Option[Boolean], disabled: Option[Boolean]): IO[Boolean] = tx {
-    val sets = List(isAdmin.map(v => fr"is_admin = $v"), disabled.map(v => fr"disabled = $v")).flatten
-    if sets.isEmpty then findC(id).map(_.isDefined)
-    else
-      for {
-        n <- (fr"update app_user" ++ Sql.set(sets) ++ fr"where id = $id").update.run
-        _ <- if disabled.contains(true) then
-          sql"delete from session where user_id = $id".update.run *>
-            sql"""with closed as (
-                    update form set status = 'closed', updated_at = now()
-                    where owner_id = $id and status = 'open' and deleted_at is null returning id)
-                  insert into form_event (form_id, kind) select id, 'form.updated' from closed""".update.run
-        else 0.pure[ConnectionIO]
-      } yield n > 0
-  }
+  override protected def onDisabled(id: UUID): ConnectionIO[Unit] =
+    sql"""with closed as (
+            update form set status = 'closed', updated_at = now()
+            where owner_id = $id and status = 'open' and deleted_at is null returning id)
+          insert into form_event (form_id, kind) select id, 'form.updated' from closed""".update.run.void
 
   /** 使える人（無効・IdP で停止中でない）だけに絞る（通知の宛先）。 */
   def activeOf(ids: List[UUID]): IO[Set[UUID]] =
@@ -192,12 +161,6 @@ final class UserStore(xa: Transactor[IO]) extends SessionTxStore(xa) {
           where user_id = $userId and revoked_at is null order by created_at desc""".query[ApiKeyDto].to[List]
   )
 
-  def revokeKey(userId: UUID, id: UUID): IO[Boolean] = tx(
-    sql"update api_key set revoked_at = now() where id = $id and user_id = $userId and revoked_at is null".update.run.map(
-      _ > 0
-    )
-  )
-
   /** 有効なキー（ユーザー・グループ・キーの ID・スコープ・クライアント）。最終使用日時は1分単位で記録する。 */
   def findKey(hash: Array[Byte], now: Instant): IO[Option[(User, List[Group], UUID, List[String], Option[String])]] =
     tx(
@@ -208,8 +171,7 @@ final class UserStore(xa: Transactor[IO]) extends SessionTxStore(xa) {
           case None => none.pure[ConnectionIO]
           case Some((kid, scopes, client, u, gids, gnames)) =>
             val (user, gs) = withGroups(u, gids, gnames)
-            sql"update api_key set last_used_at = $now where id = $kid and (last_used_at is null or last_used_at < $now - interval '1 minute')"
-              .update.run.as(Some((user, gs, kid, scopes, client)))
+            touchKey(kid, now).as(Some((user, gs, kid, scopes, client)))
         }
     )
 

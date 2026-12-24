@@ -60,7 +60,7 @@ final class FormRoutes(forms: FormStore, svc: FormService, val sessions: Session
     admin(req)(_ => okJson(svc.adminSharing(id)))
 
   private def putAdminSharing(req: Request[IO], id: UUID): IO[Response[IO]] =
-    admin(req)(s => body[FormSharingReq](req)(r => okJson(svc.adminShare(s, id, r))))
+    sessionAdmin(req)(s => body[FormSharingReq](req)(r => okJson(svc.adminShare(s, id, r))))
 
   private def postForms(req: Request[IO]): IO[Response[IO]] =
     authed(req)(s => body[CreateFormReq](req)(r => respond(svc.create(s, r))(Created(_))))

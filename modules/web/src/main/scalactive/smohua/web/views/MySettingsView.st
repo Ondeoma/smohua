@@ -100,7 +100,7 @@ def via(k: ApiKeyDto): String = k.client.fold("")(c => s"（$c 連携）")
 
     <section class="panel">
       <h2>通知</h2>
-      <label class="check"><input type="checkbox" :checked="s.desktop.v" @change="setDesktop(s, Dom.checked(event))"> 画面を開いていないとき、デスクトップに通知を出す（この端末）</label>
+      <label class="check"><input type="checkbox" :checked="s.desktop.v" @change="setDesktop(s, event.checked)"> 画面を開いていないとき、デスクトップに通知を出す（この端末）</label>
       <p><PushToggle /></p>
       <p class="muted small">回答が届いたときに知らせるかどうか（{{ AppNames.self }} の通知・メール・{{ AppNames.of("stui") }}）は、フォームごとに「設定」で選びます。</p>
     </section>

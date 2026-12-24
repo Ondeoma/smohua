@@ -142,7 +142,7 @@ final class FormStore(xa: Transactor[IO]) extends TxStore(xa) {
       Option[Instant]
     )].unique)
 
-  /** 自分が持ち主か、共有された（編集できる・見るだけの）フォーム（all なら全部。管理者用）。q は題名で絞る。role は自分の役割（共有されていなければ owner）。 */
+  /** 自分が持ち主か、共有された（編集できる・見るだけの）フォーム。q は題名で絞る。role は自分の役割。 */
   def list(userId: UUID, q: Option[String], limit: Int): IO[List[FormSummaryDto]] = tx {
     val where = List(
       Some(fr"f.deleted_at is null"),
@@ -183,10 +183,12 @@ final class FormStore(xa: Transactor[IO]) extends TxStore(xa) {
       fr"order by f.updated_at desc limit $limit").query[AdminFormDto].to[List]
   }
 
-  /** 持ち主と共有を置き換える（管理画面）. フォームがなければ None、新しい持ち主が使えない人なら false. */
+  /** 持ち主と共有を置き換える（管理画面）. 持ち主が変わるときは、stui への知らせを切る（前の持ち主が選んだ送り先に、新しい持ち主の連携で送らない）. フォームがなければ None、新しい持ち主が使えない人なら false. */
   def setSharing(id: UUID, owner: UUID, editors: List[UUID], viewers: List[UUID]): IO[Option[Boolean]] = tx(
     findC(id).flatMap(_.traverse(_ =>
-      sql"""update form set owner_id = $owner, updated_at = now() where id = $id and (owner_id = $owner or exists(
+      sql"""update form set owner_id = $owner, updated_at = now(),
+              notify = case when owner_id = $owner then notify else notify || '{"stui": false, "stuiChannel": ""}'::jsonb end
+            where id = $id and (owner_id = $owner or exists(
               select 1 from app_user u where u.id = $owner and not u.disabled and u.idp_revoked_at is null))""".update.run
         .flatMap {
           case 0 => false.pure[ConnectionIO]

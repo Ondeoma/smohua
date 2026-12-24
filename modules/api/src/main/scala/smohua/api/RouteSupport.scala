@@ -39,6 +39,10 @@ trait RouteSupport extends RouteHelpers {
   protected def sessionOnly(req: Request[IO])(f: AuthSession => IO[Response[IO]]): IO[Response[IO]] =
     authed(req)(s => if s.isSession then f(s) else err(ErrorCode.SessionOnly))
 
+  /** 画面のセッションのシステム管理者だけ（見えないものの持ち主・共有を変える. キーが漏れても、自分を加えて中身を読めないようにする）. */
+  protected def sessionAdmin(req: Request[IO])(f: AuthSession => IO[Response[IO]]): IO[Response[IO]] =
+    sessionOnly(req)(s => if s.canAdmin then f(s) else err(ErrorCode.AdminOnly))
+
   protected def urlEncode(s: String): String = java.net.URLEncoder.encode(s, "UTF-8")
 
   /** 同じサイトの中のパスか（ログイン・連携の後に戻る先）。 */

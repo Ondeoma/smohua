@@ -12,7 +12,7 @@ def custom(props: Props) = props.value.mapC(_.trim.nonEmpty)
 <template>
   <label class="cf">
     <span class="cf-label">{{ props.label }}</span>
-    <input type="color" :value="picker(props)" @input="props.value := Dom.value(event)">
+    <input type="color" :value="picker(props)" @input="props.value := event.value">
     <input type="text" v-model="props.value" placeholder="既定" maxlength="7" class="cf-text">
     <button v-if="custom(props)" type="button" class="small ghost" @click='props.value := ""'>既定に戻す</button>
   </label>

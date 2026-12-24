@@ -1,17 +1,15 @@
 package smohua.api
 
 import cats.effect.*
-import cats.syntax.all.*
 import doobie.implicits.*
 import doobie.postgres.implicits.*
 import io.circe.Json
 import io.circe.syntax.*
 import org.http4s.*
-import org.http4s.circe.CirceEntityCodec.*
 import org.http4s.client.Client
 import org.http4s.dsl.io.*
 import org.http4s.implicits.*
-import sbirds.auth.{Crypto, OidcClient, OidcConfig, UserEvent}
+import sbirds.auth.{Crypto, UserEvent}
 import sbirds.devidp.FakeIdp
 import sbirds.http.UserEventRoutes
 import sbirds.db.OutboxResult
@@ -20,9 +18,8 @@ import smohua.auth.{ApiKeys, SecretBox}
 import smohua.db.*
 import smohua.shared.*
 
-import java.nio.charset.StandardCharsets
 import java.time.Instant
-import java.util.{Base64, UUID}
+import java.util.UUID
 
 /** IdP（sruru）で使えなくなった利用者を止める・戻す（DB が要る）。 */
 class IdpRevokeSpec extends DbSuite {

@@ -1,14 +1,13 @@
 package smohua.api
 
 import cats.effect.*
-import fs2.Stream
 import io.circe.Json
 import io.circe.syntax.*
 import org.http4s.*
+import sbirds.http.Sse
 import smohua.core.ErrorCode
 
 import java.util.UUID
-import scala.concurrent.duration.*
 
 /** 画面に知らせる出来事（フォームの変更・回答、ユーザーへの通知）。watchers はそのフォームの持ち主と共有した人（編集できる人・回答を見るだけの人）。 */
 enum FeedItem {
@@ -33,33 +32,15 @@ final class StreamRoutes(feed: EventFeed, val sessions: SessionAuth) extends Rou
   }
 
   private def getStream(req: Request[IO]): IO[Response[IO]] =
-    authed(req) { s =>
+    authed(req)(s =>
       feed.subscribe(s.user.id).flatMap {
         case None => err(ErrorCode.TooManyStreams)
-        case Some(feedItems) =>
-          val events = feedItems.collect {
+        case Some(items) =>
+          IO.pure(Sse.response("smohua.sse.connections", sessions.alive(req))(items.collect {
             case FeedItem.Changed(f, id, kind, ws) if ws.contains(s.user.id) =>
-              sse("change", Json.obj("latest" -> id.asJson, "form" -> f.asJson, "kind" -> kind.asJson))
-            case FeedItem.Notified(u) if u == s.user.id => sse("notify", Json.obj())
-          }
-          // 接続が切られないよう 20 秒ごとに空の行を送る
-          val ping = Stream.awakeEvery[IO](20.seconds).as(ServerSentEvent(comment = Some("ping")))
-          // ログアウト・ユーザーの無効化・キーの失効の後は流し続けない（1分ごとに確かめて切る）
-          val revoked =
-            Stream.awakeEvery[IO](60.seconds).evalMap(_ => sessions.alive(req).map(!_).handleError(_ => false))
-          val body =
-            (Stream.emit(ServerSentEvent(retry = Some(5.seconds), comment = Some("hello"))) ++
-              events.merge(ping)).interruptWhen(revoked)
-          Ok(body.through(st =>
-            Stream.bracket(sbirds.observe.Metrics.upDown("smohua.sse.connections", 1))(_ =>
-              sbirds.observe.Metrics.upDown("smohua.sse.connections", -1)
-            ) >> st
-          ))
-            .map(_.putHeaders("Cache-Control" -> "no-cache", "X-Accel-Buffering" -> "no"))
+              Sse.event("change", Json.obj("latest" -> id.asJson, "form" -> f.asJson, "kind" -> kind.asJson))
+            case FeedItem.Notified(u) if u == s.user.id => Sse.event("notify")
+          }))
       }
-    }
-
-  private def sse(kind: String, data: Json): ServerSentEvent =
-    ServerSentEvent(data = Some(data.noSpaces), eventType = Some(kind))
-
+    )
 }

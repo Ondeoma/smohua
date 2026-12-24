@@ -32,12 +32,8 @@ object Store {
 
   // ---------------------------------------------------------------- 自動同期（SSE）
 
-  private var stream: Option[dom.EventSource] = None
-  private var lastSync = 0.0
   // 画面が隠れている間に流さなかった知らせがあるか（見えるようになったとき、まとめて読み直す）
   private var missed = false
-
-  private def live: Boolean = stream.exists(_.readyState == dom.EventSource.OPEN)
 
   // まだ流していない知らせ（短い間に続けて届いたものは1つにまとめ、各画面の読み直しを1回にする）
   private var pending: Option[(Option[UUID], String)] = None
@@ -70,39 +66,29 @@ object Store {
 
   /** まとめて読み直す（つなぎ直したとき・SSE がつながらないとき）. */
   def sync(): Unit = if (me.v.isDefined) {
-    lastSync = js.Date.now()
     missed = false
     refreshUnread()
     emit(None, "sync")
   }
 
-  def connect(): Unit = if (me.v.isDefined && stream.isEmpty) {
-    val es = new dom.EventSource("/api/stream")
-    es.addEventListener(
-      "change",
-      (e: dom.MessageEvent) => {
-        val d = js.JSON.parse(e.data.toString)
+  private val live = new sbirds.web.LiveStream(
+    () => Option.when(me.v.isDefined)("/api/stream"),
+    () => sync(),
+    on = Map(
+      "change" -> { data =>
+        val d = js.JSON.parse(data)
         emit(scala.util.Try(UUID.fromString(d.form.toString)).toOption, d.kind.toString)
-      }
-    )
-    es.addEventListener("notify", (_: dom.MessageEvent) => refreshUnread())
-    // つなぎ直したときは取りこぼしを確かめる
-    es.addEventListener("open", (_: dom.Event) => sync())
-    stream = Some(es)
-  }
+      },
+      "notify" -> (_ => refreshUnread())
+    ),
+    stale = () => missed,
+    onVisible = false,
+    tick = 10000
+  )
 
-  /**
-   * 画面が見えている間だけ、10秒ごとに確かめる（隠れている間は止め、見えるようになったときはすぐ確かめる）.
-   * SSE でつながっている間は、念のため60秒ごとにだけ読み直す.
-   */
-  def startSync(): Unit = {
-    useVisiblePolling(10000) {
-      // サーバーに断られて（429 など）ブラウザがつなぎ直すのをやめた SSE は、作り直す
-      if (stream.exists(_.readyState == dom.EventSource.CLOSED)) { stream = None; connect() }
-      if (missed || !live || js.Date.now() - lastSync > 60000) sync()
-    }
-    ()
-  }
+  def connect(): Unit = live.connect()
+
+  def startSync(): Unit = live.start()
 
   /** 画面が隠れているときに、新しい通知をデスクトップに出す（許可されていれば）. */
   private def desktopNotify(): Unit =

@@ -117,6 +117,16 @@ class ApiSpec extends DbSuite {
     e.users.createKey(u.id, "test", prefix, Crypto.sha256(k), scopes, None).as(k)
   }
 
+  /** 画面のセッション（Cookie）で呼ぶ. */
+  private def web(e: Env, u: User, method: Method, path: String, body: Option[Json] = None): IO[(Status, Json)] =
+    new SessionAuth(e.users, cfg).issue(u).flatMap { ck =>
+      val r = Request[IO](method, Uri.unsafeFromString(path)).addCookie(cfg.cookieName, ck.content)
+        .putHeaders("Origin" -> cfg.publicUrl)
+      e.app.run(body.fold(r)(r.withEntity(_))).flatMap(x =>
+        x.bodyText.compile.string.map(s => x.status -> io.circe.parser.parse(s).getOrElse(Json.fromString(s)))
+      )
+    }
+
   private def call(e: Env,
                    method: Method,
                    path: String,
@@ -743,7 +753,6 @@ class ApiSpec extends DbSuite {
 
   withDb("セッションには ID トークンではなく要る項目だけを持つ・前の版が持った ID トークンでもアプリの一覧が読める") { xa =>
     import doobie.implicits.*
-    import doobie.postgres.implicits.*
     val b64 = (s: String) => java.util.Base64.getUrlEncoder.withoutPadding.encodeToString(s.getBytes("UTF-8"))
     val payload = Json.obj(
       "iss" -> "https://idp.example".asJson,
@@ -1096,15 +1105,32 @@ class ApiSpec extends DbSuite {
             "editorIds" -> List.empty[UUID].asJson,
             "viewerIds" -> viewers.asJson
           ))
+        // 変えるのは画面だけ（admin スコープのキーで自分を加えて、回答を読めない）
+        (k1, kj) <- call(e, Method.PUT, path, Some(ka), share(o.id, List(a.id)))
+        (n1, _) <- web(e, o, Method.PUT, path, share(o.id, Nil))
+        _ = assertEquals(
+          (k1, kj.hcursor.get[String]("code"), n1),
+          (Status.Forbidden, Right("SMOHUA-1017"), Status.Forbidden)
+        )
         // 見るだけの人に加えると、回答は見え、設定は変えられない
-        (p1, _) <- call(e, Method.PUT, path, Some(ka), share(o.id, List(a.id)))
+        (p1, _) <- web(e, a, Method.PUT, path, share(o.id, List(a.id)))
         (g1, _) <- call(e, Method.GET, s"$api/responses", Some(ka))
         (g2, _) <- call(e, Method.PATCH, api, Some(ka), Some(Json.obj("title" -> "x".asJson)))
         _ = assertEquals((p1, g1, g2), (Status.Ok, Status.Ok, Status.Forbidden))
         // 持ち主を変えると、前の持ち主には見えない
-        (p2, _) <- call(e, Method.PUT, path, Some(ka), share(a.id, Nil))
+        _ <- call(
+          e,
+          Method.PATCH,
+          api,
+          Some(ko),
+          Some(Json.obj("notice" -> FormNotifyDto(mail = true, stui = true, stuiChannel = "総務").asJson))
+        ).map((s, _) => assertEquals(s, Status.Ok))
+        (p2, _) <- web(e, a, Method.PUT, path, share(a.id, Nil))
+        // 前の持ち主が選んだ stui の送り先には、新しい持ち主の連携で送らない（ほかの知らせはそのまま）
+        n <- e.forms.find(f.id).map(_.get.notice)
+        _ = assertEquals((n.mail, n.stui, n.stuiChannel), (true, false, ""))
         (g3, _) <- call(e, Method.GET, api, Some(ko))
-        (bad, _) <- call(e, Method.PUT, path, Some(ka), share(UUID.randomUUID(), Nil))
+        (bad, _) <- web(e, a, Method.PUT, path, share(UUID.randomUUID(), Nil))
         _ = assertEquals((p2, g3, bad), (Status.Ok, Status.NotFound, Status.NotFound))
         (d, _) <- call(e, Method.DELETE, s"/api/admin/forms/${f.id}", Some(ka))
       } yield assertEquals(d, Status.NoContent)

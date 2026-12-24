@@ -27,7 +27,7 @@ def setUser(s: State, u: UserDto, admin: Option[Boolean], disabled: Option[Boole
 
 /** 無効にするときは確かめる（確かめている間・やめたときは、チェックを入れない）. */
 def setDisabled(s: State, u: UserDto, e: org.scalajs.dom.Event): Unit =
-  if (!Dom.checked(e)) setUser(s, u, None, Some(false))
+  if (!e.checked) setUser(s, u, None, Some(false))
   else {
     e.preventDefault()
     Dialog.confirm(s"${u.name} を無効にしますか？（ログインしている画面からもログアウトされ、APIキーも使えなくなります）", "無効にする")(
@@ -60,7 +60,7 @@ def me(u: UserDto): Boolean = Store.myId.contains(u.id)
               <td class="small">{{ u.email.getOrElse("") }}</td>
               <td class="small">{{ u.groups.mkString(", ") }}</td>
               <td class="small">{{ u.lastLoginAt.map(Fmt.ago).getOrElse("") }}</td>
-              <td><input type="checkbox" :checked="u.isAdmin" :disabled="me(u)" @change="setUser(s, u, Some(Dom.checked(event)), None)"></td>
+              <td><input type="checkbox" :checked="u.isAdmin" :disabled="me(u)" @change="setUser(s, u, Some(event.checked), None)"></td>
               <td><input type="checkbox" :checked="u.disabled" :disabled="me(u)" @click="setDisabled(s, u, event)"> <span v-if="u.idpRevoked" class="muted small">IdP で停止中</span></td>
             </tr>
           </tbody>

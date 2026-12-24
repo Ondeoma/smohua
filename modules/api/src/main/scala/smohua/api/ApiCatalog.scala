@@ -56,7 +56,11 @@ object ApiCatalog {
     Endpoint("GET", "/api/admin/forms?q=", "すべてのフォームの題名・持ち主・人数（管理者。共有されていないものも。質問・回答は返さない）"),
     Endpoint("DELETE", "/api/admin/forms/{formId}", "フォームを削除する（管理者）"),
     Endpoint("GET", "/api/admin/forms/{formId}/sharing", "フォームの持ち主と共有（管理者）"),
-    Endpoint("PUT", "/api/admin/forms/{formId}/sharing", "持ち主と共有を変える {ownerId, editorIds, viewerIds}（管理者）"),
+    Endpoint(
+      "PUT",
+      "/api/admin/forms/{formId}/sharing",
+      "持ち主と共有を変える {ownerId, editorIds, viewerIds}（管理者の画面からだけ。API キー・トークンでは使えない）"
+    ),
     Endpoint("GET", "/api/admin/users", "ユーザーの一覧（管理者）"),
     Endpoint("PATCH", "/api/admin/users/{userId}", "ユーザーを変える {isAdmin?, disabled?}（管理者）"),
     Endpoint("GET", "/api/admin/audit", "監査ログ（管理者）")
