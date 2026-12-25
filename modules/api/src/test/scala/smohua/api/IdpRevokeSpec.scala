@@ -258,4 +258,9 @@ class IdpRevokeSpec extends DbSuite {
       assertEquals(back, Some(false))
     }
   }
+
+  withDb("値の変更の知らせで、名前・メールアドレス・画像をログインを待たずに合わせる") { xa =>
+    val e = env(xa)
+    e.users.upsert(newSub, "名前を変える人", None, None).flatMap(u => sbirds.testkit.IdpUpdatedCheck(xa, e.h, u.sub))
+  }
 }
