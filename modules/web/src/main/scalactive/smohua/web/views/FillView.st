@@ -164,7 +164,7 @@ def showForm(s: State) = computed { s.done.v.isEmpty && s.form.v.isDefined }
 .hp { position: absolute; left: -10000px; width: 1px; height: 1px; overflow: hidden; }
 .send { padding: .5rem 1.6rem; font-size: 1rem; }
 .center { text-align: center; padding: 2rem 1rem; }
-.check-mark { width: 3.4rem; height: 3.4rem; border-radius: 50%; background: var(--ok); color: #fff; font-size: 2rem; line-height: 3.4rem; margin: 0 auto .8rem; }
+.check-mark { width: 3.4rem; height: 3.4rem; border-radius: 50%; background: var(--ok); color: var(--on-status); font-size: 2rem; line-height: 3.4rem; margin: 0 auto .8rem; }
 .thanks { white-space: pre-wrap; font-size: 1.05rem; }
 .powered { text-align: center; margin-top: 2rem; }
 </style>

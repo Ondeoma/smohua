@@ -30,7 +30,9 @@ object FormLook {
       Option(a.text).filter(_.nonEmpty).map(c =>
         s"--fg: $c; --muted: ${mix(c, 68)}; --line: ${mix(c, 18)}; color: $c;"
       ),
-      Option(a.accent).filter(_.nonEmpty).map(c => s"--accent: $c; --accent-weak: ${mix(c, 14)};")
+      Option(a.accent).filter(_.nonEmpty).map(c =>
+        s"--accent: $c; --accent-weak: ${mix(c, 14)}; --on-accent: ${if (light(c)) "#0b1220" else "#ffffff"};"
+      )
     ).flatten
     // テーマの変数は :root に付いているので、body で上書きする（body の中だけに効く）
     (if (vars.isEmpty) "" else vars.mkString("body {\n  ", "\n  ", "\n  background: var(--bg);\n}\n")) + a.css
