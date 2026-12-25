@@ -25,7 +25,7 @@ echo "== 2回目は不可";     req $CB POST /api/public/forms/$F/responses '{"a
 echo "== 必須の確認";      req $CA POST /api/public/forms/$F/responses '{"answers":{"day":["日"]}}' | jqv "d.get('error')"
 echo "== responses";     req $CA GET /api/forms/$F/responses | jqv "(d['total'], [(r['respondent']['name'], r['answers']) for r in d['responses']])"
 echo "== summary";       req $CA GET /api/forms/$F/summary | jqv "[(q['label'], [(c['label'], c['count']) for c in q['counts']], q['average']) for q in d['questions']]"
-echo "== csv";           req $CA GET /api/forms/$F/responses.csv | head -3
+echo "== csv";           req $CA GET /api/forms/$F/responses.csv | sed -n 1,3p
 echo "== notifications"; sleep 1; req $CA GET "/api/notifications?unread=true" | jqv "[(n['title'], n['body']) for n in d['items']][:1]"
 echo "== 他人には見えない";  req $CB GET /api/forms/$F/responses | jqv "d.get('error')"
 echo "== mcp";           KEY=$(req $CA POST /api/me/api-keys '{"name":"smoke","scopes":["read","write"]}' | jqv "d['key']")
