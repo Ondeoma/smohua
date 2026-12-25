@@ -96,6 +96,7 @@ def via(k: ApiKeyDto): String = k.client.fold("")(c => s"（$c 連携）")
           <button v-for="o in Theme.options" :class='Theme.current.mapC(c => if (c == o._1) "chip active" else "chip")' @click="Theme.set(o._1)">{{ o._2 }}</button>
         </div>
       </div>
+      <TimeSettings />
     </section>
 
     <section class="panel">
@@ -149,7 +150,7 @@ def via(k: ApiKeyDto): String = k.client.fold("")(c => s"（$c 連携）")
             <tr v-for="k in s.keys" :key="k.id">
               <td>{{ k.name }} <span class="muted small">{{ via(k) }}</span></td><td><code>{{ k.prefix }}…</code></td><td>{{ k.scopes.mkString(", ") }}</td>
               <td class="small">{{ k.expiresAt.map(Fmt.dateTime).getOrElse("無期限") }}</td>
-              <td class="small">{{ k.lastUsedAt.map(Fmt.ago).getOrElse("未使用") }}</td>
+              <td class="small" :title='k.lastUsedAt.map(Fmt.dateTime).getOrElse("")'>{{ k.lastUsedAt.map(Fmt.ago).getOrElse("未使用") }}</td>
               <td><button class="danger small" @click="revoke(s, k)">失効</button></td>
             </tr>
             <tr v-if="s.keys.mapC(_.isEmpty)"><td colspan="6" class="muted">発行済みの APIキーはありません</td></tr>

@@ -43,7 +43,7 @@ def empty(s: State) = s.list.data.mapC(_.exists(_.items.isEmpty))
     <div v-for="n in items(s)" :key="n.id" :class='if (n.read) "n" else "n unread"' @click="open(n)">
       <span class="ic">📝</span>
       <div class="grow body">
-        <div><b>{{ n.title }}</b> <span class="muted small">{{ Fmt.ago(n.at) }}</span></div>
+        <div><b>{{ n.title }}</b> <span class="muted small" :title="Fmt.dateTime(n.at)">{{ Fmt.ago(n.at) }}</span></div>
         <div class="muted text">{{ n.body }}</div>
       </div>
     </div>

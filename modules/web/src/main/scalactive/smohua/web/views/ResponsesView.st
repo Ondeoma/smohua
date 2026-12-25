@@ -124,7 +124,7 @@ def cell(r: ResponseDto, q: QuestionDto): String = Answers.of(r.answers, q)
             <tbody>
               <tr v-for="r in s.rows" :key="r.id" class="clickable" @click="s.detail := Some(r)">
                 <td class="key">#{{ r.seq }}</td>
-                <td class="small nowrap">{{ Fmt.dateTime(r.createdAt) }}</td>
+                <td class="small nowrap" :title="Fmt.dateTime(r.createdAt)">{{ Fmt.at(r.createdAt) }}</td>
                 <td class="nowrap"><Avatar v-if="r.respondent.isDefined" :user="r.respondent.map(Fmt.person)" :size="20" /> {{ who(r) }}</td>
                 <td v-for="q in questions(s).v" class="cell">{{ cell(r, q) }}</td>
               </tr>
@@ -137,7 +137,7 @@ def cell(r: ResponseDto, q: QuestionDto): String = Answers.of(r.answers, q)
 
     <Modal v-for="r in s.detail.mapC(_.toList)" :onClose="_ => s.detail := None">
       <div class="row"><h2 class="grow">回答 #{{ r.seq }}</h2><button class="ghost" @click="s.detail := None">×</button></div>
-      <p class="muted small">{{ Fmt.dateTime(r.createdAt) }}・{{ who(r) }}</p>
+      <p class="muted small"><span :title="Fmt.dateTime(r.createdAt)">{{ Fmt.at(r.createdAt) }}</span>・{{ who(r) }}</p>
       <dl class="answers">
         <template v-for="q in questions(s).v">
           <dt>{{ q.label }}</dt>

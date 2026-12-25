@@ -55,7 +55,7 @@ def sharing(f: AdminFormDto): String =
             <td class="small">{{ f.owner.name }}<span v-if="!f.ownerActive" class="badge">停止中</span></td>
             <td class="small">{{ sharing(f) }}</td>
             <td class="small">{{ f.responseCount }} 件</td>
-            <td class="small nowrap">{{ Fmt.ago(f.updatedAt) }}</td>
+            <td class="small nowrap" :title="Fmt.dateTime(f.updatedAt)">{{ Fmt.ago(f.updatedAt) }}</td>
             <td class="nowrap"><button class="small" @click="open(s, f)">共有</button> <button class="small danger" @click="remove(s, f)">削除</button></td>
           </tr>
         </tbody>
